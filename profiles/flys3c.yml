@@ -12,7 +12,7 @@ workflow_repo: FlyS3c/repo-template-dotnet
 # A SHA, not the tag — a tag can be repointed, silently changing what every
 # consuming repository executes. Set with:
 #   ./scripts/bump-profile.sh profiles/flys3c.yml workflows/vX.Y.Z
-workflow_ref: "0000000000000000000000000000000000000000"
+workflow_ref: "1dd43a580ae6fc98123c6aa0c98e43aa44edebbb"
 allow_mutable_workflow_ref: false
 workflow_version: workflows/v1.0.0
 
