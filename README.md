@@ -47,7 +47,7 @@ private organization repositories with GitHub Code Security.
 | | |
 |---|---|
 | **Build** | Buildable solution, library and xUnit test project; central `Directory.Build.props` with nullable reference types, warnings-as-errors and the CA security analyzers |
-| **CI** | Three short caller jobs, each invoking a versioned, SHA-pinned reusable workflow — build and test (`_dotnet-ci.yml`), zizmor (`_workflow-analysis.yml`) and Semgrep (`_semgrep.yml`) |
+| **CI** | Short caller jobs, each invoking a versioned, SHA-pinned reusable workflow — build and test (`_dotnet-ci.yml`), zizmor (`_workflow-analysis.yml`), gitleaks secret scan (`_secrets.yml`) and Semgrep (`_semgrep.yml`) |
 | **Semgrep findings in GHAS** | Under `semgrep_mode: managed` only: a scheduled caller invoking `_semgrep-to-ghas.yml`, which publishes Semgrep's managed-scan findings to code scanning. Not a CI job and never blocking |
 | **Supply chain** | Dependabot for NuGet, Actions and pre-commit hooks, with a cooldown before adopting brand-new releases — optional, for organizations that update dependencies elsewhere |
 | **Enforcement** | `CODEOWNERS`, a pull request template, and pre-commit hooks (secret scanning, formatting, merge-conflict detection) |

@@ -75,6 +75,15 @@ jobs:
       contents: read
     uses: eastarc-security/repo-template-dotnet/.github/workflows/_workflow-analysis.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
 
+  # Secret scanning that cannot be skipped (gitleaks over git history). Runs on
+  # every event, Dependabot included: it needs no secrets. Check name:
+  # `secrets / Secret scan`.
+  secrets:
+    permissions:
+      # Read the repository and its history. Nothing is written back.
+      contents: read
+    uses: eastarc-security/repo-template-dotnet/.github/workflows/_secrets.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
+
 
   # A SECOND caller job, not a second job inside the CI workflow. When Semgrep is
   # managed outside the pipeline this block is not emitted at all, so the check is

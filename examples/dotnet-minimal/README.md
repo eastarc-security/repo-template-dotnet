@@ -49,6 +49,7 @@ When you configure required checks, these are the exact names to select:
 
 - `dotnet / Build and test`
 - `actions / Workflow analysis`
+- `secrets / Secret scan`
 - `security / SAST`
 
 A reusable workflow composes its check name from the calling job and the job inside the reusable
