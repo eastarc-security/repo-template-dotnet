@@ -486,11 +486,12 @@ SCENARIOS: list[dict] = [
                 "</PropertyGroup></Project>\n",
             "global.json": '{ "sdk": { "version": "8.0.100" } }\n',
             ".github/CODEOWNERS": "* @their-org/their-team\n",
+            ".github/copilot-instructions.md": "# their review guidance\n",
         },
         # Their content, kept. Directory.Build.props is the sharpest of these: the
         # template's would impose settings their projects were never built under.
         "survives": ["README.md", ".gitignore", "Directory.Build.props",
-                     "global.json"],
+                     "global.json", ".github/copilot-instructions.md"],
         # CODEOWNERS is imposed, not skipped. It self-owns the workflow callers and
         # the answers file, so a repository keeping its own would lose those
         # controls with nothing reporting it.
@@ -1071,6 +1072,22 @@ def main() -> int:
             # appearing when Semgrep is managed externally, or vanishing when it
             # is not, is precisely the silent change this split exists to make
             # visible — and neither would show up in a "present" list.
+            # Copilot review guidance in every repository. Checked rendered, not
+            # just present: a leaked Jinja delimiter, or a project line that names
+            # no flavor, steers every review with nonsense. Skipped when the
+            # scenario brought its own (adopt mode keeps theirs).
+            guide = out / ".github/copilot-instructions.md"
+            if ".github/copilot-instructions.md" in (sc.get("preexisting") or {}):
+                pass
+            elif not guide.exists():
+                fail("no .github/copilot-instructions.md generated")
+            else:
+                g = guide.read_text(encoding="utf-8")
+                if "{%" in g or "{{" in g.replace("${{ github.event.* }}", ""):
+                    fail("copilot-instructions.md contains unrendered Jinja")
+                if ".NET" not in g.split("## What to prioritize")[0]:
+                    fail("copilot-instructions.md project line names no .NET flavor")
+
             ci_path = out / ".github/workflows/ci.yml"
             ci_text = ci_path.read_text(encoding="utf-8")
             ci_jobs = yaml.safe_load(ci_text)["jobs"]

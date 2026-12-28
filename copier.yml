@@ -81,6 +81,9 @@ _skip_if_exists:
   - "{% if not scaffold_skeleton | default(true) %}.gitignore{% endif %}"
   - "{% if not scaffold_skeleton | default(true) %}Directory.Build.props{% endif %}"
   - "{% if not scaffold_skeleton | default(true) %}global.json{% endif %}"
+  # An adopted repository's own Copilot review guidance knows its code; the
+  # template's starter version does not.
+  - "{% if not scaffold_skeleton | default(true) %}.github/copilot-instructions.md{% endif %}"
 
 # --- Tier 1: wizard prompts ---
 
