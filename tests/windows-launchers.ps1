@@ -16,7 +16,7 @@ Set-StrictMode -Version Latest
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Pwsh = (Get-Process -Id $PID).Path
-$Tag = 'workflows/v0.15.2'
+$Tag = 'workflows/v1.0.0'
 $Work = Join-Path ([IO.Path]::GetTempPath()) "windows-launchers-$PID"
 New-Item -ItemType Directory -Path $Work | Out-Null
 $script:Failures = 0
