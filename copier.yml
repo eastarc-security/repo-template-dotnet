@@ -231,7 +231,7 @@ solution_path:
 workflow_repo:
   type: str
   help: "org/repo holding the reusable workflows the generated repo calls"
-  default: FlyS3c/repo-template-dotnet
+  default: eastarc-security/repo-template-dotnet
 
 # MUST be declared before workflow_ref — a validator can only reference answers
 # already asked. Setting this true is a deliberate, recorded acceptance of the

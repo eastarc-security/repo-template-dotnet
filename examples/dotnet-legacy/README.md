@@ -49,7 +49,7 @@ need the .NET SDK on PATH even though the build itself does not.
 CI and deployment logic is provided by versioned reusable workflows owned by the platform team,
 not written in this repository:
 
-- **Workflow source:** `FlyS3c/repo-template-dotnet`
+- **Workflow source:** `eastarc-security/repo-template-dotnet`
 - **Pinned version:** `workflows/v0.1.0` (commit `000000000000`)
 
 The pin is an immutable commit, not a movable tag, so what this repository runs cannot change

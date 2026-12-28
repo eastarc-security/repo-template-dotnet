@@ -36,5 +36,5 @@ semgrep_deployment_slug: ''
 semgrep_mode: ci-community
 semgrep_sca_mode: none
 workflow_ref: '0000000000000000000000000000000000000000'
-workflow_repo: FlyS3c/repo-template-dotnet
+workflow_repo: eastarc-security/repo-template-dotnet
 workflow_version: workflows/v0.1.0

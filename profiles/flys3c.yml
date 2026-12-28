@@ -1,4 +1,4 @@
-# FlyS3c — account-wide answers. Per-repository choices are asked in the wizard and
+# FlyS3c (personal repositories) — account-wide answers. Per-repository choices are asked in the wizard and
 # never belong here. See "The tier model" in README.md.
 #
 #   copier copy   --data-file profiles/flys3c.yml <template> <destination>
@@ -7,7 +7,7 @@
 # --defaults is required on update: without it copier re-prompts, finds no
 # terminal, and leaves an empty diff that reads as "already up to date".
 
-workflow_repo: FlyS3c/repo-template-dotnet
+workflow_repo: eastarc-security/repo-template-dotnet
 
 # A SHA, not the tag — a tag can be repointed, silently changing what every
 # consuming repository executes. Set with:
@@ -43,8 +43,11 @@ secret_scanner: gitleaks
 # Switch to ci-community for a repository with no Semgrep account.
 semgrep_mode: ci-platform
 
-# Semgrep Supply Chain off: Dependabot covers dependency updates.
-semgrep_sca_mode: none
+# Semgrep Supply Chain alongside Dependabot: Supply Chain decides whether a
+# vulnerable dependency is actually reachable from this code (less noise);
+# Dependabot opens the update pull requests. Runs on pushes to main only, because
+# resolving .NET dependencies builds the project.
+semgrep_sca_mode: ci-platform
 
 # Only used with semgrep_mode: managed.
 semgrep_deployment_slug: ""

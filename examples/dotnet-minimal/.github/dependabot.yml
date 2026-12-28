@@ -32,7 +32,7 @@ updates:
     ignore:
       # CRITICAL: the reusable workflow pin is NOT Dependabot's to manage.
       #
-      # `uses: FlyS3c/repo-template-dotnet/...@<sha>` is owned by the platform team and
+      # `uses: eastarc-security/repo-template-dotnet/...@<sha>` is owned by the platform team and
       # set from this repository's Copier answers. If Dependabot bumped it, the
       # file would disagree with .copier-answers.yml, and the next `copier update`
       # would see the change as a local edit — producing a conflict, or silently
@@ -40,7 +40,7 @@ updates:
       #
       # Upgrading the pipeline is a profile change plus `copier update`, delivered
       # as a reviewed pull request. Not a dependency bump.
-      - dependency-name: "FlyS3c/repo-template-dotnet*"
+      - dependency-name: "eastarc-security/repo-template-dotnet*"
 
   # ---------------------------------------------------------------------------
   # pre-commit hooks

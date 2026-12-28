@@ -36,7 +36,7 @@ fresh() {
   git init -q .; git config user.email t@t; git config user.name t
   # The printed release command carries the host and owner/repo taken from
   # origin, so the fixture needs one.
-  git remote add origin https://github.com/FlyS3c/repo-template-dotnet.git
+  git remote add origin https://github.com/eastarc-security/repo-template-dotnet.git
   mkdir -p scripts; cp "$SCRIPT" scripts/; chmod +x scripts/tag-release.sh
   echo a > f; git add -A; git commit -qm base
 }
@@ -100,7 +100,7 @@ for shape in "v1.0.0" "workflows/v1.0.0" "v1.0.0 workflows/v1.0.0"; do
     # output passes on the trailing `gh api` line even when the release command
     # has lost it — and `gh` with no host silently addresses github.com.
     case "$out" in
-      *"gh release create $tag -R github.com/FlyS3c/repo-template-dotnet "*) ok=0 ;;
+      *"gh release create $tag -R github.com/eastarc-security/repo-template-dotnet "*) ok=0 ;;
       *) ok=1 ;;
     esac
     check "[$shape] releases $tag against the host from origin" "$ok" "0"

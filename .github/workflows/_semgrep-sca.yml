@@ -280,7 +280,7 @@ jobs:
       # one branch and 1 in the other, with a comment asserting the opposite.
       #
       # A SECOND PIN. Bumping `workflow_ref` in a profile does not move this —
-      # it is updated here when FlyS3c/workflows releases, and Dependabot
+      # it is updated here when eastarc-security/workflows releases, and Dependabot
       # rewrites it. Same trade as _semgrep-to-ghas.yml.
 
       # ADOPTION RULE, identical to SAST: a pull request is blocked only by
@@ -288,7 +288,7 @@ jobs:
       # adopting this mid-life would otherwise be unmergeable on day one.
       - name: Semgrep — supply chain, diff-aware, blocking
         if: github.event_name == 'pull_request'
-        uses: FlyS3c/workflows/semgrep-scan@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        uses: eastarc-security/workflows/semgrep-scan@6e1802aabf7fafb1d38d2e53a7b7125dffaf926e # v1.0.1
         with:
           label: SCA
           # --supply-chain restricts this to SCA; without it a deployment with
@@ -334,7 +334,7 @@ jobs:
       # ran is the failure this workflow exists to prevent.
       - name: Semgrep — supply chain, full scan
         if: github.event_name != 'pull_request'
-        uses: FlyS3c/workflows/semgrep-scan@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        uses: eastarc-security/workflows/semgrep-scan@6e1802aabf7fafb1d38d2e53a7b7125dffaf926e # v1.0.1
         with:
           label: SCA
           args: ci --supply-chain --allow-local-builds --no-suppress-errors

@@ -2,7 +2,7 @@
 """Assert the SAST and SCA workflows are wired to the shared scan action correctly,
 and that _dotnet-ci.yml's lockfile check runs and re-resolves first.
 
-Both delegate scanning to `FlyS3c/workflows/semgrep-scan`, which removed the
+Both delegate scanning to `eastarc-security/workflows/semgrep-scan`, which removed the
 duplicated exit-code handling but introduced two new ways to be quietly wrong:
 
   step coverage   _semgrep.yml picks a step from the EVENT and the EDITION, which
@@ -30,7 +30,7 @@ from pathlib import Path
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
-ACTION = "FlyS3c/workflows/semgrep-scan@"
+ACTION = "eastarc-security/workflows/semgrep-scan@"
 
 EVENTS = ["pull_request", "push", "schedule"]
 EDITIONS = ["ci-platform", "ci-community"]

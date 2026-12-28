@@ -76,14 +76,14 @@ jobs:
       # reading. Each step below states one combination outright.
       #
       # A SECOND PIN. Bumping `workflow_ref` in a profile does not move this — it
-      # is updated here when FlyS3c/workflows releases, and Dependabot rewrites
+      # is updated here when eastarc-security/workflows releases, and Dependabot rewrites
       # it. Same trade as _semgrep-to-ghas.yml.
 
       # ADOPTION RULE: a PR is blocked only by high-severity findings introduced
       # BY THAT PR, never by the pre-existing backlog.
       - name: Semgrep — diff-aware, blocking on high severity
         if: github.event_name == 'pull_request' && inputs.edition == 'ci-platform'
-        uses: FlyS3c/workflows/semgrep-scan@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        uses: eastarc-security/workflows/semgrep-scan@6e1802aabf7fafb1d38d2e53a7b7125dffaf926e # v1.0.1
         with:
           label: SAST
           # --no-suppress-errors is LOAD-BEARING: the default makes `semgrep ci`
@@ -111,7 +111,7 @@ jobs:
 
       - name: Semgrep — diff-aware, blocking on high severity (Community Edition)
         if: github.event_name == 'pull_request' && inputs.edition != 'ci-platform'
-        uses: FlyS3c/workflows/semgrep-scan@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        uses: eastarc-security/workflows/semgrep-scan@6e1802aabf7fafb1d38d2e53a7b7125dffaf926e # v1.0.1
         with:
           label: SAST
           # Community Edition: local rulesets, no account, no token. The ruleset
@@ -136,7 +136,7 @@ jobs:
       # needs to act on. The action returning 0 says the same thing honestly.
       - name: Semgrep — full scan, non-blocking
         if: github.event_name != 'pull_request' && inputs.edition == 'ci-platform'
-        uses: FlyS3c/workflows/semgrep-scan@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        uses: eastarc-security/workflows/semgrep-scan@6e1802aabf7fafb1d38d2e53a7b7125dffaf926e # v1.0.1
         with:
           label: SAST
           args: ci --code --no-suppress-errors
@@ -152,7 +152,7 @@ jobs:
 
       - name: Semgrep — full scan, non-blocking (Community Edition)
         if: github.event_name != 'pull_request' && inputs.edition != 'ci-platform'
-        uses: FlyS3c/workflows/semgrep-scan@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        uses: eastarc-security/workflows/semgrep-scan@6e1802aabf7fafb1d38d2e53a7b7125dffaf926e # v1.0.1
         with:
           label: SAST
           args: scan --config p/csharp --config p/secrets --quiet

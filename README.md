@@ -18,22 +18,27 @@ another is additive rather than a refactor.
 
 ---
 
-## On a personal account (FlyS3c)
+## Where this lives, and who uses it
 
-Adapted from an enterprise paved road. What differs on a personal GitHub account:
+This repository and [`eastarc-security/workflows`](https://github.com/eastarc-security/workflows) are
+**public** in the `eastarc-security` organization, so repositories in the organization *and* personal
+FlyS3c repositories can call the same reusable workflows. They hold no secrets: a calling repository's
+secrets stay in that repository and are passed only to the job that names them. Only organization
+members with write access can change them, `main` and release tags are protected by rulesets, and
+callers pin a commit SHA, so even a bad change never reaches a repository until its profile is bumped.
 
-- **This repository is private**, so its reusable workflows are reachable only because
-  *Settings → Actions → General → Access* is set to "repositories owned by FlyS3c". The same is
-  set on [`FlyS3c/workflows`](https://github.com/FlyS3c/workflows), which the Semgrep workflows here
-  call. Generated repositories can be private or public.
-- **No organization secrets.** `profiles/flys3c.yml` uses `semgrep_mode: ci-platform`, so each generated
-  repository needs its own secret: `gh secret set SEMGREP_APP_TOKEN --repo FlyS3c/<repo>`.
-- **No organization rulesets or teams.** Branch protection is per repository, and on a free plan it is
-  enforced on public repositories only. Answer the "owning team" question with `@FlyS3c`.
-- **Code scanning uploads** (`semgrep_mode: managed`, Semgrep-to-GHAS) work on public repositories only.
-- **Actions minutes.** Private repositories draw on the account's monthly minutes, and Windows runners
-  count double. This repository's own `template-ci.yml` is heavy; it runs on pull requests and pushes
-  to `main` only.
+| Profile | For | `SEMGREP_APP_TOKEN` |
+|---|---|---|
+| `profiles/eastarc.yml` | repositories in `eastarc-security` | organization secret, set once |
+| `profiles/flys3c.yml` | personal FlyS3c repositories | per repository: `gh secret set SEMGREP_APP_TOKEN --repo FlyS3c/<repo>` |
+
+Both run Semgrep Code (SAST) on every pull request and Semgrep Supply Chain on pushes to `main`,
+alongside Dependabot: Supply Chain says whether a vulnerable dependency is reachable from the code,
+Dependabot opens the update pull requests. Answer the "owner" question with `@FlyS3c` (or an
+`@eastarc-security/<team>` once teams exist).
+
+Code scanning uploads (`semgrep_mode: managed`, Semgrep-to-GHAS) work on public repositories, or on
+private organization repositories with GitHub Code Security.
 
 ---
 
@@ -83,7 +88,7 @@ Generate a repository from a clone of this one. The profile is read from disk, s
 path, not a URL:
 
 ```bash
-copier copy --data-file profiles/flys3c.yml https://github.com/FlyS3c/repo-template-dotnet.git ./my-service
+copier copy --data-file profiles/flys3c.yml https://github.com/eastarc-security/repo-template-dotnet.git ./my-service
 ```
 
 The `.git` suffix is required. Copier treats a URL as remote only if it ends in `.git` or starts
@@ -167,7 +172,7 @@ Answer **no** to `scaffold_skeleton` (or pass `--data scaffold_skeleton=false`) 
 checkout that already has code:
 
 ```bash
-copier copy --overwrite --data scaffold_skeleton=false --data-file profiles/flys3c.yml https://github.com/FlyS3c/repo-template-dotnet.git /path/to/existing-repo
+copier copy --overwrite --data scaffold_skeleton=false --data-file profiles/flys3c.yml https://github.com/eastarc-security/repo-template-dotnet.git /path/to/existing-repo
 ```
 
 No `src/`, `tests/` or `.sln` is emitted, and no empty directories are left behind. The pipeline
@@ -201,7 +206,7 @@ A profile holds one organization's Tier 2 answers.
 
 ```yaml
 # profiles/flys3c.yml
-workflow_repo: FlyS3c/repo-template-dotnet
+workflow_repo: eastarc-security/repo-template-dotnet
 workflow_ref: 1c59a31bc3b34376509474773f6589e0419039c1   # a commit SHA, not a tag
 workflow_version: workflows/v0.5.0                        # human-readable label
 secret_scanner: gitleaks
@@ -233,7 +238,7 @@ Generated callers reference the reusable workflow by **immutable commit SHA**, w
 trailing comment:
 
 ```yaml
-uses: FlyS3c/repo-template-dotnet/.github/workflows/_dotnet-ci.yml@1c59a31… # workflows/v0.5.0
+uses: eastarc-security/repo-template-dotnet/.github/workflows/_dotnet-ci.yml@1c59a31… # workflows/v0.5.0
 ```
 
 A tag is mutable. Anyone who can move it changes what every consuming repository executes on its next
@@ -247,10 +252,10 @@ bump the profile, run `copier update`, review the resulting pull request.
 ### The reusable workflows carry a second pin of their own
 
 Some of them call shared composite actions from
-[`FlyS3c/workflows`](https://github.com/FlyS3c/workflows), pinned the same way:
+[`eastarc-security/workflows`](https://github.com/eastarc-security/workflows), pinned the same way:
 
 ```yaml
-uses: FlyS3c/workflows/semgrep-scan@a85d7f8… # v1.0.0
+uses: eastarc-security/workflows/semgrep-scan@6e1802a… # v1.0.1
 ```
 
 **A profile bump does not move these.** `workflow_ref` selects which version of *this* repository a
@@ -267,11 +272,11 @@ Anything that needs the .NET SDK stays here. `_semgrep-sca.yml` sets up .NET and
 itself, then hands the scan to the shared action, and the Community Edition ruleset (`p/csharp`) is
 named by the caller rather than by the action.
 
-**Resolve these by commit, not by tag object.** `FlyS3c/workflows` tags annotated releases, so
+**Resolve these by commit, not by tag object.** `eastarc-security/workflows` tags annotated releases, so
 `git/ref/tags/<tag>` returns the *tag* object rather than the commit it points at:
 
 ```bash
-gh api repos/FlyS3c/workflows/commits/<tag> --jq '.sha'
+gh api repos/eastarc-security/workflows/commits/<tag> --jq '.sha'
 ```
 
 ---

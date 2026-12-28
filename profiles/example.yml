@@ -18,7 +18,7 @@
 
 # Relocating the workflows — into a client's own organization, say — is a change
 # to these two values and nothing else.
-workflow_repo: FlyS3c/repo-template-dotnet
+workflow_repo: eastarc-security/repo-template-dotnet
 
 # PIN TO A COMMIT SHA, NOT A TAG. A tag can be repointed, silently changing what
 # every consuming repository executes — see "Why workflows are pinned to a commit

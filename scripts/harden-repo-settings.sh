@@ -5,8 +5,8 @@
 # are easy to forget and worth scripting. Run before going public:
 #
 #   ./scripts/harden-repo-settings.sh your-org/your-repo
-#   ./scripts/harden-repo-settings.sh FlyS3c/repo-template-dotnet
-#   ./scripts/harden-repo-settings.sh --dry-run FlyS3c/workflows
+#   ./scripts/harden-repo-settings.sh eastarc-security/repo-template-dotnet
+#   ./scripts/harden-repo-settings.sh --dry-run eastarc-security/workflows
 #
 # --dry-run (-n) writes nothing. It reads each setting, prints what it is and
 # what it should be, and exits 2 if any of them differ — so it can gate a

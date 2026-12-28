@@ -54,7 +54,7 @@ jobs:
     # Pinned to an immutable commit SHA, not a tag. A tag can be repointed,
     # which would silently change what this repository executes. Updating this
     # pin is a reviewed change, delivered by `copier update`.
-    uses: FlyS3c/repo-template-dotnet/.github/workflows/_dotnet-ci.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
+    uses: eastarc-security/repo-template-dotnet/.github/workflows/_dotnet-ci.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
     with:
       # Windows because this repository builds with MSBuild, which exists only there.
       runs-on: windows-latest
@@ -73,7 +73,7 @@ jobs:
     permissions:
       # Read the repository to analyse its workflows. Nothing is written back.
       contents: read
-    uses: FlyS3c/repo-template-dotnet/.github/workflows/_workflow-analysis.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
+    uses: eastarc-security/repo-template-dotnet/.github/workflows/_workflow-analysis.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
 
 
   # A SECOND caller job, not a second job inside the CI workflow. When Semgrep is
@@ -91,7 +91,7 @@ jobs:
     permissions:
       # Read the repository to scan it. Nothing is written back.
       contents: read
-    uses: FlyS3c/repo-template-dotnet/.github/workflows/_semgrep.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
+    uses: eastarc-security/repo-template-dotnet/.github/workflows/_semgrep.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
     with:
       # Told, not inferred. Deriving the edition from whether a token was
       # forwarded would let a removed secret quietly select a weaker scanner

@@ -34,11 +34,11 @@ jobs:
       # A called job's permissions are its EFFECTIVE set, not a ceiling (D21) —
       # so these are declared here AND by the caller, and the caller granting
       # more does not widen them.
-      contents: read # download the action from FlyS3c/workflows
+      contents: read # download the action from eastarc-security/workflows
       security-events: write # upload SARIF to code scanning
       actions: read # upload-sarif reads the workflow run; required in a PRIVATE repository
     steps:
-      # The action lives in FlyS3c/workflows, not here: it reads findings
+      # The action lives in eastarc-security/workflows, not here: it reads findings
       # Semgrep has already produced, so nothing in it is .NET-specific and
       # every language template would otherwise carry its own copy.
       #
@@ -56,7 +56,7 @@ jobs:
         #
         # Both ghas workflows pin the SAME release on purpose. Two pins to one
         # action at different versions is the drift this repository keeps removing.
-        uses: FlyS3c/workflows/semgrep-to-ghas@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        uses: eastarc-security/workflows/semgrep-to-ghas@6e1802aabf7fafb1d38d2e53a7b7125dffaf926e # v1.0.1
         with:
           deployment-slug: ${{ inputs.deployment-slug }}
           semgrep-api-token: ${{ secrets.SEMGREP_API_TOKEN }}
