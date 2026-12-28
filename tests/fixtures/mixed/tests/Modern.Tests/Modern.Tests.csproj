@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <!-- NUnit in all three test projects on purpose. The legacy project has no
+       choice (packages.config resolves no transitive dependencies, and only
+       NUnit's adapter has an empty closure), and using one framework
+       everywhere isolates the variable under test: if discovery breaks, it is
+       the project shape, not a difference between adapters. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.8.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Modern\Modern.csproj" />
+  </ItemGroup>
+</Project>

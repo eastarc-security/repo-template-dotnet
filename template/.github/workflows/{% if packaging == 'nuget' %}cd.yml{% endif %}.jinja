@@ -1,0 +1,49 @@
+# This workflow is intentionally thin, exactly like ci.yml. It only chooses a
+# runner and calls a versioned reusable workflow owned by the platform team.
+#
+# This file is owned by the platform team via CODEOWNERS. If publishing does not
+# do something you need, ask {{ owning_team }} rather than editing it.
+name: CD
+
+# Publishing is triggered by a published GitHub Release, never by a merge. The
+# release tag IS the package version, so shipping is a deliberate, reviewable act
+# with a person's name on it rather than a side effect of landing a pull request.
+on:
+  release:
+    types: [published]
+
+# Nothing by default at the workflow level. Each job grants only what it needs.
+permissions: {}
+
+jobs:
+  # Same naming rule as ci.yml: this job id becomes the middle segment of the
+  # status check name, so it names the stack rather than repeating the workflow.
+  dotnet:
+    permissions:
+      # Read the repository to build it.
+      contents: read
+      packages: write # publish the package to GitHub Packages
+      # Granted whether or not provenance and the SBOM are enabled: job
+      # permissions cannot be conditional, and the reusable workflow declares
+      # these unconditionally.
+      # See "What the CI caller must grant" in README.md.
+      id-token: write # Sigstore signs the attestations with this run's OIDC identity
+      attestations: write # record the provenance and SBOM attestations against this repository
+    uses: {{ workflow_repo }}/.github/workflows/_dotnet-cd.yml@{{ workflow_ref }}{% if workflow_version %} # {{ workflow_version }}{% endif %}
+    with:
+{%- if dotnet_runner == 'windows-latest' %}
+      # Windows because {% if dotnet_toolchain == 'msbuild' %}this repository builds with MSBuild, which exists only there{% else %}.NET Framework tests cannot run on Linux{% endif %}.
+{%- endif %}
+      runs-on: {{ dotnet_runner }}
+      dotnet-flavor: {{ dotnet_flavor }}
+      dotnet-toolchain: {{ dotnet_toolchain }}
+{%- if solution_path %}
+      solution-path: {{ solution_path }}
+{%- endif %}
+      # Passed raw. The reusable workflow strips the leading `v` and refuses a
+      # tag that does not yield a semver version, so that rule lives in one place
+      # rather than in every caller.
+      release-tag: {% raw %}${{ github.event.release.tag_name }}{% endraw %}
+      attest-provenance: {{ provenance_attestation | lower }}
+      attest-sbom: {{ sbom_attestation | lower }}
+      package-registry-host: {{ package_registry_host }}

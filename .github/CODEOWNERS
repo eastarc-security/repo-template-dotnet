@@ -1,0 +1,3 @@
+# Owners for THIS repository — not the CODEOWNERS it generates, which is
+# template/.github/CODEOWNERS.jinja. Last matching pattern wins.
+*   @FlyS3c

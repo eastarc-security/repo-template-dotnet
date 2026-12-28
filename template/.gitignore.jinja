@@ -1,0 +1,30 @@
+## .NET build output
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+artifacts/
+*.user
+{%- if dotnet_flavor == 'netframework-legacy' %}
+
+## packages.config restore target. `nuget restore` writes packages here at the
+## solution root; they are downloaded artifacts, not source.
+packages/
+{%- endif %}
+
+## Test results
+TestResults/
+*.trx
+coverage*.xml
+coverage*.json
+
+## Local tooling / IDE
+.vs/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+## Copier update leftovers — committing these would corrupt the next update
+*.rej
+*.orig

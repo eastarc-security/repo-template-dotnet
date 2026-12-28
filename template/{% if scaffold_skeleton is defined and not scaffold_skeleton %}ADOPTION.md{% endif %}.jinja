@@ -1,0 +1,148 @@
+# Adopting the paved road
+
+This repository already had code when the `repo-template-dotnet` template reached it, so no project skeleton was
+generated — the paved road was laid around what was here. This file records what that means, and the
+two things a person still has to do. It is emitted only for an adopted repository; delete it once the
+list below is done.
+
+## Do these two things
+
+**1. Merge your own CODEOWNERS rules back in.**
+
+Adoption **replaced** `.github/CODEOWNERS`. That is deliberate: the generated file self-owns
+`.github/workflows/`, `.copier-answers.yml` and `Directory.Build.props`, and without those lines
+anyone could edit a pinned workflow SHA, or weaken the build settings, without platform review.
+
+Whatever team rules this repository had before adoption are still in git history:
+
+```
+git show HEAD:.github/CODEOWNERS
+```
+
+Re-add them **below** the generated block — CODEOWNERS is last-match-wins, so the more specific rule
+must come last.
+
+**Then confirm the owner can actually be requested.** Those ownership lines name
+`{{ owning_team }}`, and GitHub silently ignores a CODEOWNERS entry unless that team
+
+- exists in the organization,
+- has at least one member, and
+- has **write** access to this repository — read-only access is not enough.
+
+Fail any of those and the file is decorative: no reviewer is requested, nothing is blocked, and
+GitHub reports no error. The two cases that catch people are a team that exists but has no members,
+and a team that was never granted access to this specific repository.
+
+Two things also worth knowing while checking: GitHub reads CODEOWNERS from the **base** branch, so
+these rules do not apply to the pull request that introduces them — only to the next one. And it
+never requests review from the author, so test with a pull request opened by someone who is not the
+sole member of the team.
+
+None of this binds anything until branch protection requires review from code owners; see the
+checklist above.
+
+**2. Check what the pipeline assumes about this repository.**
+
+No part of the pipeline names a directory, so where the code lives is genuinely free: `src/`, a folder
+named something else, or the repository root with the sources beside the project file all behave the
+same. Three things are assumed rather than enforced, and none of them is about that layout:
+
+{% if dotnet_toolchain == 'msbuild' %}- **Test assemblies must be named `*.Tests.dll`.** This repository builds with MSBuild, and the
+  pipeline finds tests by globbing that name under `bin/Release` — a project named otherwise
+  contributes none. It fails loudly rather than silently: the run refuses a test count of zero.
+  But the message names the count, not the naming, so recognise it when you see it.
+{% else %}- **Test projects must be reachable from the solution.** This repository builds with the .NET CLI,
+  so tests run via `dotnet test` and there is **no naming convention** to satisfy — discovery
+  follows the solution. The catch is the opposite one: if it discovers nothing, the run still
+  **passes**. After the first CI run, open the job summary and check the Coverage section. If it
+  says *the collector produced no data*, no tests ran and nothing failed to tell you.
+{% endif %}{% if solution_path %}- **This repository builds `{{ solution_path }}` directly.** Every build, restore, test and
+  pack command is passed that path, so nothing is discovered from the repository root and what sits
+  at the root does not matter here. If the solution ever moves, change `solution_path` in
+  `.copier-answers.yml` and run `copier update` — editing the workflows directly is overwritten.
+{% else %}- **Exactly one solution or project file, sitting in the repository root.** Every build command runs
+  from the root with no project argument, and that discovery does **not** recurse into subfolders.
+  Nothing at the root stops the build with `MSB1003`; more than one stops it with `MSB1011` — and a
+  `.sln` beside a `.csproj` in the root counts as more than one. Solutions nested in subfolders are
+  simply ignored. This is the only thing the root has to hold; the projects it references can live
+  wherever you keep them.
+
+  A nested solution does not have to be moved. Name it instead, and every build command is passed it:
+
+  ```
+  copier update --data solution_path=path/to/App.sln
+  ```
+{% endif %}
+- **The root solution must reference every project you expect to be built.** This is the one that
+  does not announce itself. A project on disk but missing from that solution is not built, not
+  tested, and not scanned — and the run still **succeeds**, because nothing compares the solution
+  against the repository. The test-count check does not catch it either: an unbuilt project produces
+  no test assembly to be missing, so the count stays above zero as long as some other project has
+  tests.
+
+  Older repositories accumulate exactly this: a sample app, an internal tool, a project someone
+  removed from the solution years ago. Compare the two lists once, before you trust the first green
+  run:
+
+  ```
+  dotnet sln list
+  Get-ChildItem -Recurse -Filter *.csproj | Resolve-Path -Relative
+  ```
+
+  Anything in the second list and not the first is invisible to CI.
+
+{% if packaging == 'nuget' %}
+## Before the first release
+
+This repository publishes a package, and adoption did **not** generate any packaging metadata — that
+is yours and it stayed yours. Check this before tagging a release, because the pipeline finds out at
+publish time, which is the expensive place to learn it.
+{% if dotnet_flavor == 'netframework-legacy' %}
+**A project ships if and only if a `.nuspec` sits beside it.** This project format has no
+`IsPackable`, so that sibling file is the only marker, and packing everything would publish the
+test assembly. If no `.csproj` in this repository has a sibling `.nuspec`, the release job
+stops with:
+
+> No .csproj has a sibling .nuspec, so nothing is packable.
+
+That is a hard failure, not a silent no-op — but nothing warns you before the release. Add a
+`.nuspec` next to each project that should ship, and none beside the ones that should not.
+{% else %}
+**`dotnet pack` packs every project not marked `IsPackable=false`.** Confirm that is the set you
+mean to publish. Test projects referencing `Microsoft.NET.Test.Sdk` are excluded automatically;
+anything else — sample apps, internal tooling, fixtures — is not, and would be published on the next
+release. If no project is packable the release job stops with:
+
+> dotnet pack wrote no .nupkg. Every project may be marked IsPackable=false.
+{% endif %}
+{% endif %}
+## What adoption left alone
+
+`README.md`, `.gitignore`, `Directory.Build.props` and `global.json` were kept as they were. If this
+repository had none of them, it has the template's now.
+
+`Directory.Build.props` matters most. If yours was kept, it still governs the build and none of the
+paved road's settings apply. If the template's landed, it is deliberately the **lenient** variant: no
+`<TargetFramework>` (yours declare their own), warnings not treated as errors, and the CA analyzer
+properties absent rather than set permissively — a pre-existing warning backlog should not become a
+build failure on the day the paved road arrives. It carries its own ratchet notes for tightening
+later.
+{%- if nuget_lockfiles %}
+
+**Lockfiles are required here.** If your `Directory.Build.props` was kept, add
+`<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>` to it, run `dotnet restore` (or
+`nuget restore` for `packages.config` projects), and commit the `packages.lock.json` files it
+writes. Until then `dotnet / Build and test` fails, naming each project. See "Lockfiles" in
+`README.md`.
+{%- endif %}
+
+## Later template updates
+
+Routine updates arrive the usual way:
+
+```
+copier update
+```
+
+`scaffold_skeleton: false` is recorded in `.copier-answers.yml`, so no skeleton appears on a later
+update either. Do not hand-edit that file.

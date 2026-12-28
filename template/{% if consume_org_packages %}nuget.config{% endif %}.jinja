@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Package sources for this repository.
+
+  This file exists for PEOPLE. CI does not need it: the pipeline authenticates to
+  the organization feed itself, using a temporary config it builds at run time. A
+  developer restoring on their own machine has no such thing, so without this file
+  CI would work and every laptop would fail, one developer at a time, each of them
+  assuming they had misconfigured something.
+
+  NO CREDENTIALS LIVE HERE, and none ever should. GitHub Packages requires
+  authentication even to read, so a first local restore needs a personal access
+  token stored outside the repository. The command is in README.md, under
+  "Restoring internal packages".
+
+  The clear element is deliberate: it drops any machine-level sources inherited
+  from a developer's global config, so a restore resolves the same way here as it
+  does in CI. Without it a package could come from a source one machine has and
+  another does not, which is indistinguishable from a flaky build.
+-->
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="github" value="https://{{ package_registry_host }}/{{ owning_team.split('/')[0].lstrip('@') }}/index.json" />
+  </packageSources>
+{%- if internal_package_prefixes %}
+
+  <!--
+    Package source mapping. Without it a package ID is resolved across every
+    source and the best version wins, so anyone who registers an internal ID on
+    nuget.org can have their copy chosen instead — a dependency-confusion
+    substitution that looks like an ordinary upgrade.
+
+    Mapping is all-or-nothing: every package, including transitive ones, must
+    match a pattern here or restore fails with NU1100. That is why `*` maps to
+    nuget.org — it is the default for everything not explicitly internal.
+
+    Longest prefix wins, so each pattern below beats `*` and those IDs can only
+    ever come from the internal feed. Every internal convention must be listed:
+    one left out matches `*` and is sought on nuget.org alone, where a public
+    package with that ID is restored in place of the internal one.
+  -->
+  <packageSourceMapping>
+    <packageSource key="nuget.org">
+      <package pattern="*" />
+    </packageSource>
+    <packageSource key="github">
+{%- for prefix in internal_package_prefixes %}
+      <package pattern="{{ prefix }}*" />
+{%- endfor %}
+    </packageSource>
+  </packageSourceMapping>
+{%- endif %}
+</configuration>

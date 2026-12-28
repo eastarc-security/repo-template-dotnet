@@ -1,0 +1,125 @@
+# Dependency updates.
+#
+# Dependabot is used rather than Renovate because it is native: no GitHub App to
+# install, so this repository works as generated with nothing to set up first.
+# Do not enable both — they open duplicate pull requests for the same updates.
+version: 2
+{%- if consume_org_packages %}
+
+# Dependabot does not get GITHUB_TOKEN for private registries and will not use
+# the repository's own credentials. Without this it reaches the org feed
+# unauthenticated, gets 401, and every nuget update job fails — silently, on a
+# weekly schedule, so nobody notices until dependencies are months stale.
+#
+# DEPENDABOT_PACKAGES_TOKEN is a Dependabot secret, a separate store from Actions
+# secrets. Setting one Actions secret does not set this. See the post-generation
+# checklist in README.md.
+registries:
+  org-packages:
+    type: nuget-feed
+    url: https://{{ package_registry_host }}/{{ owning_team.split('/')[0].lstrip('@') }}/index.json
+    token: {% raw %}${{secrets.DEPENDABOT_PACKAGES_TOKEN}}{% endraw %}
+{%- endif %}
+
+updates:
+  # ---------------------------------------------------------------------------
+  # GitHub Actions
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Wait before adopting a brand-new release. Malicious package versions are
+    # typically detected and yanked within days, so a short delay removes most of
+    # that exposure at the cost of being slightly behind. Security updates are
+    # NOT subject to cooldown.
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+      - github-actions
+    # Actions are pinned to commit SHAs. Dependabot understands that, and updates
+    # the trailing version comment on the same line along with the SHA.
+    groups:
+      actions:
+        patterns:
+          - "*"
+    ignore:
+      # CRITICAL: the reusable workflow pin is NOT Dependabot's to manage.
+      #
+      # `uses: {{ workflow_repo }}/...@<sha>` is owned by the platform team and
+      # set from this repository's Copier answers. If Dependabot bumped it, the
+      # file would disagree with .copier-answers.yml, and the next `copier update`
+      # would see the change as a local edit — producing a conflict, or silently
+      # reverting the bump.
+      #
+      # Upgrading the pipeline is a profile change plus `copier update`, delivered
+      # as a reviewed pull request. Not a dependency bump.
+      - dependency-name: "{{ workflow_repo }}*"
+
+{%- if precommit_enabled %}
+
+  # ---------------------------------------------------------------------------
+  # pre-commit hooks
+  # ---------------------------------------------------------------------------
+  # Dependabot gained pre-commit support in March 2026. Without this the hook
+  # `rev` pins in .pre-commit-config.yaml go stale silently — including the
+  # secret scanner and zizmor, which are exactly the ones where running a
+  # year-old ruleset quietly means catching less than you think.
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+      - pre-commit
+    groups:
+      pre-commit-hooks:
+        patterns:
+          - "*"
+{%- endif %}
+
+  # ---------------------------------------------------------------------------
+  # NuGet
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: nuget
+    directory: /
+{%- if consume_org_packages %}
+    registries:
+      - org-packages
+{%- endif %}
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    # Wait before adopting a brand-new release. Malicious package versions are
+    # typically detected and yanked within days, so a short delay removes most of
+    # that exposure at the cost of being slightly behind. Security updates are
+    # NOT subject to cooldown.
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+      - nuget
+    groups:
+      # One pull request for test tooling rather than three. These move together
+      # and are low risk; separate PRs for each is noise that trains reviewers to
+      # rubber-stamp.
+      test-dependencies:
+        patterns:
+          - "xunit*"
+          - "Microsoft.NET.Test.Sdk"
+      # Patch and minor bumps for everything else, grouped. Majors stay separate
+      # so they get read properly.
+      minor-and-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "xunit*"
+          - "Microsoft.NET.Test.Sdk"
+        update-types:
+          - minor
+          - patch

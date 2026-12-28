@@ -1,0 +1,462 @@
+# {{ project_name }}
+
+{% if project_description %}{{ project_description }}{% else %}_No description provided._{% endif %}
+
+- **Owner:** {{ owning_team }}
+- **Target:** `{{ dotnet_tfm }}`
+
+## Building
+{% if dotnet_flavor == 'netframework-legacy' %}
+This repository uses **non-SDK (legacy) project files**. They can only be built by MSBuild on
+Windows with Visual Studio Build Tools installed — `dotnet build` and `dotnet test` do not
+understand this project format and will fail.
+
+Install Build Tools, and `nuget.exe`, which comes with neither Visual Studio nor Build Tools.
+`--interactive` opens the Build Tools installer: tick the **.NET desktop build tools** workload, then
+under individual components the **.NET Framework 4.8 targeting pack** and **Testing tools core
+features - Build Tools**, which provides `vstest.console.exe`.
+
+```powershell
+winget install --id Microsoft.VisualStudio.BuildTools -e --interactive
+winget install --id Microsoft.NuGet -e
+```
+
+Then build from **Developer PowerShell for VS**, in the Start menu. `msbuild` and
+`vstest.console.exe` are on PATH only there, not in an ordinary PowerShell window:
+
+```powershell
+nuget restore
+msbuild -t:Rebuild -p:Configuration=Release
+{%- if scaffold_skeleton %}
+vstest.console.exe tests\{{ project_namespace }}.Tests\bin\Release\{{ project_namespace }}.Tests.dll
+{%- else %}
+vstest.console.exe path\to\YourProject.Tests\bin\Release\YourProject.Tests.dll
+{%- endif %}
+```
+
+Three things about this shape are worth knowing before you touch it:
+
+- **Source files are listed explicitly.** Adding a `.cs` file means adding a `<Compile Include>`
+  line to the `.csproj`. There is no wildcard globbing; a file that is not listed is not compiled,
+  and nothing warns you.
+- **Dependencies live in `packages.config`**, which does not resolve transitively. Every assembly
+  the build needs must be listed there by exact version, dependencies of dependencies included.
+- **`vstest.console.exe` exits 0 when it discovers no tests at all.** If you break test discovery,
+  a local run looks identical to a passing one. CI fails the build when zero tests ran; locally,
+  read the test count rather than the exit code.
+
+The pre-commit hooks, including `dotnet format`, do work against this project shape — but they
+need the .NET SDK on PATH even though the build itself does not.
+{% elif dotnet_flavor == 'netframework' %}
+This project targets .NET Framework. It **compiles** on any platform — reference assemblies come
+from a NuGet package rather than a Windows targeting pack — but the tests **only run on Windows**:
+
+```bash
+dotnet build   # works on Windows, Linux and macOS
+dotnet test    # Windows only (needs Mono elsewhere)
+```
+
+On macOS or Linux `dotnet test` fails inside the test host looking for Mono. That is expected, not
+a misconfiguration. CI for this repository runs on Windows for the same reason.
+{% else %}
+```bash
+dotnet build
+dotnet test
+```
+{% endif %}
+{%- if dotnet_flavor != 'netframework-legacy' %}
+This needs the .NET SDK band `global.json` pins, which is 10. On Windows:
+`winget install --id Microsoft.DotNet.SDK.10 -e`.
+{% endif %}
+## Platform
+
+CI and deployment logic is provided by versioned reusable workflows owned by the platform team,
+not written in this repository:
+
+- **Workflow source:** `{{ workflow_repo }}`
+{%- if workflow_ref | regex_search('^[0-9a-f]{40}$') %}
+- **Pinned version:** `{{ workflow_version }}` (commit `{{ workflow_ref[:12] }}`)
+
+The pin is an immutable commit, not a movable tag, so what this repository runs cannot change
+without a reviewed commit here. Upgrading is a template update (below), not something that happens
+to you.
+{%- else %}
+- **Pinned version:** `{{ workflow_ref }}` — **mutable ref, not a commit SHA**
+
+A tag can be repointed, which would silently change what this repository executes on its next run
+with no commit, no pull request and no diff here. Ask {{ owning_team }} to pin a commit SHA.
+{%- endif %}
+
+Do not inline build, test, or scan steps here. Keeping them in the workflow repository is what
+allows a change to reach every repository at once — a version bump arrives here without this repo
+being regenerated. If you need something the pipeline does not do, ask {{ owning_team }}.
+
+{% if consume_org_packages %}{%- set gh_instance = 'github.com' if package_registry_host.endswith('pkg.github.com') else package_registry_host.split('.', 1)[1] -%}
+## Restoring internal packages
+
+This repository restores from the organization's GitHub Packages feed, listed in
+`nuget.config`. CI authenticates itself. **A local restore needs a one-time setup**, because
+GitHub Packages requires authentication even to read.
+
+The aim throughout is that your token never sits in plain text, in a file or in your shell history.
+On macOS and Linux it lives in the OS keyring and NuGet's config holds only a placeholder. On Windows
+NuGet encrypts the token into its config file itself, so there it is on disk, but encrypted to your
+account.
+
+Windows commands below are PowerShell. PowerShell 7 is the supported version:
+`winget install --id Microsoft.PowerShell -e`.
+
+### 1. Create the token
+
+A **personal access token (classic)** with the `read:packages` scope, created at
+`https://{{ gh_instance }}/settings/tokens`.{% if gh_instance != 'github.com' %} Not on github.com: that is a separate
+instance, and its tokens mean nothing here.{% endif %} If your organization enforces SSO, authorize
+the token for it.
+
+It must be classic. The registry accepts nothing else: not fine-grained tokens, and not the token
+`gh auth token` prints. That last one is easy to be misled by — the REST API accepts it for the very
+same package, so `gh api` succeeds while a restore gets a 403 under any username.
+
+### 2. Store it
+
+**macOS** — in the Keychain. `-w` as the last option makes `security` prompt for the value, so the
+token never appears in the command:
+
+```bash
+security add-generic-password -s {{ package_registry_host }} -a "$USER" -w
+```
+
+Then register the feed with a **placeholder**, typed literally — your token does not go here:
+
+```bash
+dotnet nuget add source https://{{ package_registry_host }}/{{ owning_team.split('/')[0].lstrip('@') }}/index.json \
+  --name github --username YOUR_GITHUB_USERNAME --password '%NUGET_TOKEN%' \
+  --store-password-in-clear-text --configfile ~/.nuget/NuGet/NuGet.Config
+```
+
+and have your shell read the token from the Keychain rather than from a file. Add this line to
+`~/.zshrc` — it holds a lookup, not the token:
+
+```bash
+export NUGET_TOKEN=$(security find-generic-password -s {{ package_registry_host }} -w 2>/dev/null)
+```
+
+What lands in NuGet.Config is the literal `%NUGET_TOKEN%`, which NuGet expands at restore time.
+`--store-password-in-clear-text` sounds alarming and is right here precisely because the "password"
+is a placeholder.
+
+**Windows** — encrypted with DPAPI, which `dotnet nuget` uses itself when you omit
+`--store-password-in-clear-text`. The token is encrypted to your Windows account, so the config is
+useless to another account. Read the token at a hidden prompt so it is not typed into the command,
+which PSReadLine would record:
+
+```powershell
+$t = Read-Host 'Classic PAT' -AsSecureString
+$p = [System.Net.NetworkCredential]::new('', $t).Password
+dotnet nuget add source https://{{ package_registry_host }}/{{ owning_team.split('/')[0].lstrip('@') }}/index.json `
+  --name github --username YOUR_GITHUB_USERNAME --password $p `
+  --configfile $env:APPDATA\NuGet\NuGet.Config
+Remove-Variable t, p
+```
+
+History records `$p`, the variable name, not its value.
+
+This needs the .NET SDK even in a legacy repository. `nuget restore` reads the same file, so one setup
+serves both kinds of repository.
+
+On a managed machine, two more places can hold the token:
+
+- **The token is on `dotnet`'s command line while it runs.** PSReadLine does not record it, but
+  process auditing does where it is enabled: event 4688 with command-line logging, Sysmon event 1,
+  and most EDR tools. Treat the token as visible to whoever reads those logs, and give it a short
+  expiry.
+- **Roaming profiles carry it.** With roaming profiles or folder redirection, `%APPDATA%` and the key
+  that decrypts it follow your account to other machines, and may sit on a file share.
+
+**Linux** — `secret-tool` where a desktop keyring exists, in place of the Keychain lines above:
+
+```bash
+secret-tool store --label='NuGet feed' service {{ package_registry_host }}
+export NUGET_TOKEN=$(secret-tool lookup service {{ package_registry_host }})
+```
+
+On a headless machine there is no keyring; export `NUGET_TOKEN` in the session that needs it, with a
+leading space so bash and zsh keep it out of history.
+
+### `--configfile` is not optional
+
+Without it, `dotnet nuget add source` writes to the nearest config walking up from your working
+directory — and standing in this repository, that is the tracked `nuget.config` beside this README.
+A token committed there is disclosed to everyone with read access, permanently, whatever a later
+commit removes.
+
+### If a real token is already in the file
+
+Replace it in place. Use `update`, not `add`, since the source exists.
+
+**macOS and Linux** — swap the token for the placeholder:
+
+```bash
+dotnet nuget update source github --username YOUR_GITHUB_USERNAME --password '%NUGET_TOKEN%' \
+  --store-password-in-clear-text --configfile ~/.nuget/NuGet/NuGet.Config
+```
+
+**Windows** — re-store it encrypted, at the same hidden prompt as before:
+
+```powershell
+$t = Read-Host 'Classic PAT' -AsSecureString
+$p = [System.Net.NetworkCredential]::new('', $t).Password
+dotnet nuget update source github --username YOUR_GITHUB_USERNAME --password $p `
+  --configfile $env:APPDATA\NuGet\NuGet.Config
+Remove-Variable t, p
+```
+
+Then consider whether that file is reachable by anything that syncs or backs up: a dotfiles
+repository, cloud sync, a backup to shared storage, or a roaming profile. A plaintext token in a file
+only you can read, on one machine, is a small problem; the same token replicated is worth rotating.
+
+### When a restore fails
+
+**401** means no token reached the feed, or it was issued by a different instance. Check that the
+token was created on this instance, and that it is actually stored:
+
+- **macOS** — the Keychain lookup returns something.
+- **Windows** — the source is registered, and `%APPDATA%\NuGet\NuGet.Config` has a `github` entry
+  under `packageSourceCredentials`:
+
+```powershell
+dotnet nuget list source --configfile $env:APPDATA\NuGet\NuGet.Config
+```
+
+**403** means the token was read but refused: not classic, not authorized for SSO, or no grant on the
+package itself, which is set on the package rather than in this file.
+
+In a legacy repository, `nuget restore` answers a 401 by prompting for credentials. Don't paste the
+token there: it is used for that run and not stored, so the next restore fails the same way. Fix the
+stored credential instead.
+
+{% endif %}{% if nuget_lockfiles %}## Lockfiles
+
+Every project with NuGet dependencies has a committed `packages.lock.json`, and
+`dotnet / Build and test` fails when one is missing or does not match what the project declares.
+Semgrep's managed Supply Chain scan cannot build anything: it reads committed lockfiles and nothing
+else, so without them it sees no dependencies at all, or only the direct ones, and reports the
+repository as clean. A project with no dependencies needs none.
+{%- if dotnet_flavor != 'netframework-legacy' %}
+
+**SDK-style projects** (`<PackageReference>`): `RestorePackagesWithLockFile` in
+`Directory.Build.props` makes every `dotnet restore` write the lockfile. Change a package, restore,
+and commit the lockfile with the change.
+{%- if scaffold_skeleton is defined and not scaffold_skeleton %} If this repository kept its own
+`Directory.Build.props`, add `<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>` to it
+first — CI names the property when it is missing.
+{%- endif %} Floating versions such as `1.*` do not fit: they resolve to whatever is newest, so the
+check fails whenever a new version ships.
+{%- endif %}
+{%- if dotnet_flavor == 'netframework-legacy' or (scaffold_skeleton is defined and not scaffold_skeleton) %}
+
+**`packages.config` projects** get the same lockfile, with a content hash for every package, but
+only `nuget restore` (nuget.exe) creates it. Visual Studio keeps an existing lockfile current when
+you build, yet never writes the first one, and its package manager can leave one holding only the
+package it just changed. So the first time, and whenever CI reports a lockfile as missing or out of
+date, from the repository root:
+
+```powershell
+nuget restore
+```
+
+then commit every `packages.lock.json` it wrote. nuget.exe is not part of Visual Studio; it is a
+single file from https://dist.nuget.org/win-x86-commandline/latest/nuget.exe. Do not write these
+files by hand: restore checks each package against its recorded hash and refuses one that is
+missing or different.
+{%- endif %}
+
+{% endif %}{% if packaging == 'nuget' %}## Publishing a release
+
+Publishing is triggered by a **published GitHub Release**, never by a merge. The release tag is the
+package version: tag `v1.2.3` publishes `1.2.3`. A tag that is not semver is refused before anything
+is built, because a published version can never be withdrawn.
+{% if dotnet_flavor == 'netframework-legacy' and scaffold_skeleton %}
+**A project ships if and only if a `.nuspec` sits beside it.** SDK-style projects have `IsPackable`
+to say so; this project format has no equivalent, and packing everything would publish the test
+assembly. `src/{{ project_namespace }}/{{ project_namespace }}.nuspec` is what marks this one — delete
+it to stop publishing, or add one beside another project to start.
+
+Its `$id$`, `$title$`, `$description$` and `$author$` are filled from the project and
+`Properties/AssemblyInfo.cs` at pack time, so the assembly stays the single source of those values.
+{% elif dotnet_flavor == 'netframework-legacy' %}
+**A project ships if and only if a `.nuspec` sits beside it.** SDK-style projects have `IsPackable`
+to say so; this project format has no equivalent, and packing everything would publish the test
+assembly. The template did not generate one — this repository already had its packaging metadata
+when the paved road reached it, and a generated `.nuspec` would be a second manifest competing with
+it. Add or remove one beside a project to change what ships.
+{% endif %}
+{% if provenance_attestation %}
+Every published package carries **signed SLSA build provenance** — a Sigstore-signed record of which
+repository, workflow and commit produced it. No code-signing certificate is involved. The attestation
+is generated before the push, so a release that cannot be attested does not publish at all.
+
+Verify a package against this repository. It is one line so it pastes unchanged into PowerShell or
+bash, which continue lines differently:
+
+```bash
+gh attestation verify {{ project_namespace | lower }}.1.2.3.nupkg --repo {{ owning_team.split('/')[0].lstrip('@') }}/{{ project_name }} --hostname {{ github_host }} --signer-workflow {{ workflow_repo }}/.github/workflows/_dotnet-cd.yml
+```
+
+**`--signer-workflow` is required, and it is the interesting part.** The package is built by
+{{ owning_team }}'s shared workflow, so that workflow — not this repository — is what signs. Without
+the flag, `gh` expects the signature to come from this repository and rejects a perfectly valid
+attestation. With it, a passing check proves something stronger than "this repo built it": it proves
+the package came out of the shared pipeline, with its scanning and its gates, rather than from a
+workflow someone added here.
+{% endif %}{% if sbom_attestation %}
+Every published package {% if provenance_attestation %}also {% endif %}carries a **signed CycloneDX SBOM**: the packages it depends on,
+with versions and hashes, {% if provenance_attestation %}attested against the same file and signed the same way{% else %}signed through Sigstore before the push, so a release
+that cannot be attested does not publish{% endif %}. Test projects and development-only packages are left
+out. There is one SBOM per release, so when this repository packs more than one package, each one
+carries the dependencies of all of them.
+
+{% if provenance_attestation -%}
+Verify it the same way, naming the SBOM's predicate type. Without `--predicate-type`, `gh` checks
+only the provenance:
+{%- else -%}
+Verify it against this repository, naming the SBOM's predicate type; without `--predicate-type`, `gh`
+looks for provenance, which this repository does not produce. `--signer-workflow` is required because
+{{ owning_team }}'s shared workflow, not this repository, is what signs:
+{%- endif %}
+
+```bash
+gh attestation verify {{ project_namespace | lower }}.1.2.3.nupkg --repo {{ owning_team.split('/')[0].lstrip('@') }}/{{ project_name }} --hostname {{ github_host }} --signer-workflow {{ workflow_repo }}/.github/workflows/_dotnet-cd.yml --predicate-type https://cyclonedx.org/bom
+```
+
+To read the SBOM itself, add `--format json` and select its predicate. `--jq` works only together
+with `--format json`:
+
+```bash
+gh attestation verify {{ project_namespace | lower }}.1.2.3.nupkg --repo {{ owning_team.split('/')[0].lstrip('@') }}/{{ project_name }} --hostname {{ github_host }} --signer-workflow {{ workflow_repo }}/.github/workflows/_dotnet-cd.yml --predicate-type https://cyclonedx.org/bom --format json --jq '.[].verificationResult.statement.predicate'
+```
+{% endif %}{% if provenance_attestation or sbom_attestation %}
+**Verify the `.nupkg` file itself**, not the DLLs inside it. After a restore, NuGet keeps the package
+byte for byte as published in its global packages folder, under a lowercase name:
+`~/.nuget/packages/{{ project_namespace | lower }}/1.2.3/{{ project_namespace | lower }}.1.2.3.nupkg`, which on Windows is
+`%USERPROFILE%\.nuget\packages\{{ project_namespace | lower }}\1.2.3\`. Run the command there, or copy the file out.
+{%- if github_host != 'github.com' %}
+`--hostname {{ github_host }}` is required: without it `gh` asks github.com, which has never heard of
+this package, and fails with a 404.
+{%- endif %}
+A package that fails did not come from this pipeline, whatever its version number says.
+{% endif %}
+{% endif %}## Post-generation checklist
+
+Everything else in this repository works as generated. The items below are **repository or
+organization settings with no file representation**, so no scaffolder can set them — they have to
+be turned on by a person or by Terraform. Until they are, the repository is missing controls it
+otherwise appears to have.
+
+| Setting | Where | Why it matters |
+|---|---|---|
+| Branch protection / required checks | Org ruleset targeting this repo | Without it CI is advisory — a failing build does not block a merge |
+| Secret scanning + push protection | Org security configuration | Stops a credential being committed in the first place |
+{% if consume_org_packages -%}
+| **Package access for this repo** | Org → Packages → *package* → Package settings → Manage Actions access | **CI cannot restore until this is set.** A package grants access only to the repository that published it; every other repo must be added by hand. Everything in this repo will look correctly configured and `dotnet restore` will still fail with **403 Forbidden** |
+{% endif -%}
+{% if secret_scanner == 'none' -%}
+| **Server-side secret scanning** | Org security config / vendor app | This repo runs **no local secret hook** — server-side scanning is the only thing catching secrets here |
+{% endif -%}
+{%- if consume_org_packages and dependabot_enabled %}
+| **Dependabot secret `DEPENDABOT_PACKAGES_TOKEN`** | Repo/org settings → Secrets → **Dependabot** | Dependabot gets no `GITHUB_TOKEN` for private feeds. Without it every nuget update job fails weekly and silently |
+{%- endif %}
+{%- if semgrep_sca_mode == 'ci-platform' %}
+| **Secret `SEMGREP_APP_TOKEN`** | Repo/org settings → Secrets → Actions | Supply Chain is AppSec Platform only — there is **no Community Edition fallback**, so without this the `Supply chain` workflow fails on exit 13 rather than scanning less. The deployment also needs Supply Chain enabled |
+{%- endif %}
+{%- if semgrep_mode == 'managed' or semgrep_sca_mode == 'managed' %}
+{%- set managed_products = 'SAST or Supply Chain' if semgrep_mode == 'managed' and semgrep_sca_mode == 'managed' else ('SAST' if semgrep_mode == 'managed' else 'Supply Chain') %}
+| **Semgrep's own check made required** | Org ruleset targeting this repo | Semgrep scans this repository from outside this pipeline, so **it emits no {{ managed_products }} job**. {{ managed_products }} blocks a merge only if the Semgrep app's check, `semgrep-cloud-platform/scan`, is marked required. Nothing here can set that or detect that it is missing |
+{%- endif %}
+{%- if semgrep_mode == 'managed' or semgrep_sca_mode in ['ci-platform', 'managed'] %}
+| **Secret `SEMGREP_API_TOKEN`** | **Org** settings → Secrets → Actions | Needs **Web API** scope — the agent token `semgrep ci` uses is a different scope and returns 401. Set it once at organization level and every repository inherits it. Without it every scheduled import to code scanning fails nightly, and nothing else reports the gap |
+{%- endif %}
+| Visibility | Set at creation | `copier update` can never change it — a later change is manual or Terraform |
+
+When you configure required checks, these are the exact names to select:
+
+- `dotnet / Build and test`
+- `actions / Workflow analysis`
+{%- if semgrep_mode != 'managed' %}
+- `security / SAST`
+{%- endif %}
+
+{%- if semgrep_sca_mode == 'ci-platform' %}
+- `supply-chain / SCA`
+{%- endif %}
+{%- if semgrep_mode == 'managed' or semgrep_sca_mode == 'managed' %}
+- `semgrep-cloud-platform/scan` (the Semgrep app's own check)
+{%- endif %}
+
+A reusable workflow composes its check name from the calling job and the job inside the reusable
+workflow. The workflow name (`CI`) is displayed above them in the web UI but is **not** part of the
+name a rule matches, so a rule naming `CI / dotnet / Build and test` matches nothing at all.
+
+**Pick them from the rule's search box rather than typing them.** A branch-protection rule naming a
+check that does not exist is not an error, it simply never matches, so the rule looks configured and
+blocks nothing.
+{%- if semgrep_mode == 'managed' %}
+
+**There is no SAST check in this list.** Semgrep runs as a managed scan outside this pipeline, so no
+SAST job is emitted here and none will ever report. That is deliberate — a job gated off with `if:`
+would report as *skipped*, and GitHub counts a skipped required check as passing, which is worse than
+having none. The gate is the Semgrep app's check instead; see the checklist above.
+
+### Where Semgrep's findings show up
+
+Managed scanning leaves GitHub with no record of what Semgrep found, so this repository also runs
+`Semgrep to code scanning` — a scheduled workflow that pulls Semgrep's open findings and publishes
+them to **Security → Code scanning** under the category `semgrep-managed`.
+
+It runs daily and on demand, never on a pull request, so it cannot block a merge or fail a build.
+
+Two things follow from how code scanning works, and both are easy to misread:
+
+- **Fixed findings close by being absent.** An alert missing from a later upload is closed
+  automatically — nothing is deleted, and the triage history survives. So a fix appears in GitHub
+  only after Semgrep re-scans the default branch, not when the pull request merges.
+- **An empty result is a real result.** If Semgrep has never scanned this repository, the workflow
+  succeeds and publishes nothing, which looks exactly like a clean bill of health. Green here means
+  "Semgrep reported no open findings", not "this repository was scanned".
+{%- if semgrep_sca_mode in ['ci-platform', 'managed'] %}
+
+Supply Chain findings take the same route through a second workflow, `Semgrep Supply Chain to code
+scanning`, under the category `semgrep-supply-chain`. The two categories are kept apart because
+code scanning closes any alert missing from a later upload of the same category.
+{%- endif %}
+{%- endif %}
+
+Visibility is worth calling out: making a repository public exposes its **entire git history**, not
+just the current state. Anything ever committed is disclosed permanently.
+
+## About this repository
+
+This repository was generated from the `repo-template-dotnet` paved-road template, version
+`{{ _copier_answers['_commit'] }}`. It carries the organization's CI/CD and security scanning
+as standard.
+
+To receive later template improvements, from the repository root:
+
+```bash
+copier update --defaults --data-file <path to your organization's profile>
+```
+
+Both flags are load-bearing, and neither failure announces itself:
+
+- **`--defaults`** — without it the command re-prompts every question, finds no terminal, and leaves
+  an empty diff. That is indistinguishable from "already up to date".
+- **`--data-file`** — carries the organization's shared answers, including the pinned workflow
+  version. Without it the update takes new template content while keeping the old pin, so this
+  repository goes on executing the workflows it was generated with.
+
+The profile lives in `profiles/` in the template repository, `{{ _copier_answers['_src_path'] }}`,
+which you need cloned locally: `--data-file` takes a path, not a URL.
+
+Your local changes are preserved. Where one collides with a template change you get ordinary conflict
+markers — but **copier exits 0 with those markers written into the file**, so nothing fails to tell
+you. Check before committing.

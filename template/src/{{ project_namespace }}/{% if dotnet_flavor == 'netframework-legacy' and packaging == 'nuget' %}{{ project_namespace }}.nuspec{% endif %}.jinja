@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Package manifest for a non-SDK project. The .NET CLI cannot pack this project
+  shape at all, so CI packs it with `nuget pack <project>.csproj`.
+
+  The $-tokens are filled at pack time: id from the project's AssemblyName, and
+  title, description and authors from Properties/AssemblyInfo.cs. Keep them as
+  tokens. Replacing one with a literal creates a second place to edit when the
+  assembly changes, and nothing checks that the two still agree.
+
+  Token replacement happens only when `nuget pack` is given the .csproj. Packing
+  this file directly leaves every $token$ in the package verbatim.
+
+  This file is also what marks the project as shippable: CI packs a project if
+  and only if a .nuspec sits beside it. Delete this to stop publishing; add one
+  beside another project to start.
+-->
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>$id$</id>
+    <!-- Overridden by CI with the release tag. The value here is the assembly
+         version, which is what a local `nuget pack` would produce. -->
+    <version>$version$</version>
+    <title>$title$</title>
+    <authors>$author$</authors>
+    <description>$description$</description>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <!-- Supplied by CI, the only place the value is knowable. GitHub Packages
+         uses it to associate the package with a repository, and its owner must
+         match the namespace the package is pushed to. -->
+    <repository type="git" url="$repositoryUrl$" />
+  </metadata>
+</package>

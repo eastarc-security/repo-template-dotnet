@@ -1,0 +1,45 @@
+# Dependency updates for repo-template-dotnet ITSELF.
+#
+# Distinct from template/.github/dependabot.yml, which is what generated
+# repositories receive. This one keeps this repository's own pinned action SHAs
+# current. The template instructs developers to pin everything and let Dependabot
+# maintain it; a template that does not follow its own rule is not credible.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Wait before adopting a brand-new release; malicious versions are usually
+    # detected and yanked within days. Security updates are exempt.
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+      - github-actions
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+# KNOWN GAP — not fixable with Dependabot.
+#
+# The Python tool versions pinned inside workflow `run:` steps are tracked by
+# nothing:
+#
+#   .github/workflows/_workflow-analysis.yml  zizmor==1.30.1
+#   .github/workflows/template-ci.yml  copier==9.17.1, zizmor==1.30.1
+#
+# The semgrep pin is no longer among them: it moved into the semgrep-scan action
+# in FlyS3c/workflows, where the same gap is recorded against the same cause.
+# Keep this list honest — a line that outlives the pin it names makes the whole
+# note untrustworthy.
+#
+# Dependabot updates manifests, not `pip install x==y` inside a shell step. They
+# cannot move to a requirements file either: the reusable workflow runs in the
+# CALLING repository's checkout, so it can only read files that exist there.
+#
+# These are therefore bumped by hand. Worth a scheduled reminder rather than
+# trusting anyone to notice.

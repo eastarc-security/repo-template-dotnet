@@ -1,0 +1,564 @@
+# repo-template-dotnet — Copier template configuration.
+#
+# Tier 1 prompts, Tier 2 org defaults, Tier 3 not here at all. See "The tier
+# model" in README.md. If you find yourself adding a scan threshold or a tool
+# version below, the reusable workflow contract is wrong — fix that instead.
+
+# --- Copier settings ---
+
+# Everything a generated repo receives lives under template/, which is what keeps
+# repo-template-dotnet's own docs and CI out of generated repos.
+_subdirectory: template
+
+# The entire basis of `copier update`. Without it a generated repo can never
+# receive template changes.
+_answers_file: .copier-answers.yml
+
+# _exclude matches DESTINATION paths, not template paths.
+_exclude:
+  - "copier.yml"
+  - "~*"
+  - "*.py[co]"
+  - "__pycache__"
+  - ".git"
+  - ".DS_Store"
+  - "Thumbs.db"
+  - "desktop.ini"
+
+  # Adopt mode. The skeleton is suppressed here rather than by a
+  # {% if scaffold_skeleton %} segment in each template path, because these
+  # patterns cost the path nothing. Inlining the condition instead adds about 37
+  # characters to every path beneath src/ and tests/, and git enforces Windows'
+  # 260-character limit on its own working-tree writes unless core.longpaths is
+  # set — so past a certain checkout depth the template stops generating at all,
+  # for a reason nothing in the output explains. Both mechanisms drop the same
+  # files; only one of them is sensitive to where the repository was cloned.
+  #
+  # Excluded rather than skip_if_exists: an adopting repository's own src/ and
+  # tests/ must never be considered for overwrite at all. Exclusion is also
+  # checked before a directory is created, so no empty src/ is left behind.
+  #
+  # Empty patterns match nothing, so greenfield generation is untouched.
+  #
+  # `| default(true)` is not decoration. Copier re-renders these patterns during
+  # `copier update` in a phase where it has cleared the recorded answers, and a
+  # bare `not scaffold_skeleton` on a name that is not in the render context
+  # evaluates TRUE — silently switching every pattern ON for a greenfield repo.
+  # A local edit to any of those files is then discarded by the next update, with
+  # nothing reporting it. The filter substitutes only for an ABSENT answer, so a
+  # genuine `false` still reads as false.
+  #
+  # ADOPTION.md carries the same guard in its template FILENAME, spelled
+  # `{% if scaffold_skeleton is defined and not scaffold_skeleton %}` instead:
+  # a path cannot contain `|` on Windows, which rewrites it to U+F07C and makes
+  # the template unrenderable. Different spelling, same safe direction.
+  - "{% if not scaffold_skeleton | default(true) %}src{% endif %}"
+  - "{% if not scaffold_skeleton | default(true) %}tests{% endif %}"
+  - "{% if not scaffold_skeleton | default(true) %}*.sln{% endif %}"
+
+# Files an adopted repository already owns. Adoption runs with --overwrite, which
+# would otherwise replace a real README and .gitignore with starter versions, and
+# a real Directory.Build.props with settings its projects were never built under.
+# Listed here rather than excluded because a repository that does NOT have one
+# should still receive the template's.
+#
+# Gated on adopt mode, and that gate is load-bearing. Unconditionally, an existing
+# file stops tracking the template forever — on `copier update` as well as copy —
+# so every greenfield repo would silently stop receiving README changes, and
+# repoint-proof.sh would fail because the repoint no longer reaches README.md.
+# Empty patterns match nothing, which is what makes the gate work.
+#
+# One consequence to know: copier deliberately exempts these paths from its
+# "do not resurrect an intentionally deleted file" rule, so deleting one of these
+# in an adopted repo brings the template's version back on the next update.
+#
+# CODEOWNERS is deliberately NOT here. It self-owns the workflow callers, the
+# answers file and this repository's build settings, so skipping it would drop
+# those controls silently. It is imposed, and the adoption PR is where the
+# incumbent's rules get merged back in by hand.
+_skip_if_exists:
+  - "{% if not scaffold_skeleton | default(true) %}README.md{% endif %}"
+  - "{% if not scaffold_skeleton | default(true) %}.gitignore{% endif %}"
+  - "{% if not scaffold_skeleton | default(true) %}Directory.Build.props{% endif %}"
+  - "{% if not scaffold_skeleton | default(true) %}global.json{% endif %}"
+
+# --- Tier 1: wizard prompts ---
+
+project_name:
+  type: str
+  help: Project name (lowercase; hyphens within a namespace segment, dots between)
+  # Immutable after generation: changing it on update produces a broken repo.
+  # The regex constrains the initial value only and cannot enforce that.
+  #
+  # Dots are allowed because they carry through to project_namespace, which is how
+  # a package lands as ACME.SampleLibrary rather than AcmeSampleLibrary — the form an
+  # internal_package_prefixes entry like `ACME.` can actually match.
+  #
+  # Every dot-separated segment must start with a letter: each one becomes a C#
+  # namespace identifier, and `Acme.9lives` does not compile. [.] rather than \.
+  # so the pattern survives YAML and Jinja without escaping.
+  validator: >-
+    {%- if project_name | length < 3 or project_name | length > 39 %}
+    project_name must be 3-39 characters. Got {{ project_name | length }}: '{{ project_name }}'
+    {%- elif not (project_name | regex_search('^[a-z][a-z0-9-]*([.][a-z][a-z0-9-]*)*$')) %}
+    project_name must be lowercase letters, digits, hyphens and dots, starting
+    with a letter, with every dot-separated segment also starting with a letter —
+    each segment becomes a C# namespace identifier. Got: '{{ project_name }}'
+    {%- endif %}
+
+project_description:
+  type: str
+  help: One line describing what this service does
+  default: ""
+
+owning_team:
+  type: str
+  help: GitHub owner of this repo for CODEOWNERS — a user (@FlyS3c) or a team (@your-org/platform)
+  # @user or @org/team. CODEOWNERS silently assigns nobody for a bare name
+  # without the @ — the rule looks configured and never triggers. A personal
+  # account has no teams, so a username is the normal answer there.
+  validator: >-
+    {% if not (owning_team | regex_search('^@[A-Za-z0-9][A-Za-z0-9-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$')) %}
+    owning_team must be @user or @org/team, e.g. @FlyS3c or @your-org/platform.
+    CODEOWNERS cannot resolve a name without the leading @. Got: '{{ owning_team }}'
+    {% endif %}
+
+dotnet_flavor:
+  type: str
+  help: .NET flavor — pick Framework only if this repo genuinely must run on it
+  default: net
+  choices:
+    "Modern .NET — cross-platform, Linux or Windows CI": net
+    ".NET Framework, SDK-style csproj — Windows-only CI, legacy interop": netframework
+    ".NET Framework, non-SDK csproj — packages.config, MSBuild and VSTest only": netframework-legacy
+
+# Separate from dotnet_flavor deliberately: the flavor picks the skeleton
+# generated once, the toolchain is a lasting property set by the least modern
+# project present. A mixed repository moves to msbuild while its flavor stays as
+# generated. The default is computed because netframework-legacy IS a non-SDK
+# project and can never be built by the .NET CLI.
+dotnet_toolchain:
+  type: str
+  help: Toolchain CI uses to build. Choose msbuild if ANY project is non-SDK-style.
+  default: "{% if dotnet_flavor == 'netframework-legacy' %}msbuild{% else %}dotnet{% endif %}"
+  choices:
+    ".NET CLI — SDK-style projects, builds on Linux": dotnet
+    "MSBuild — required if any project is non-SDK-style; Windows only": msbuild
+  # Refuses a combination, not a value: the non-SDK skeleton renders fine
+  # alongside `dotnet` and then fails in CI, which is the expensive place to
+  # learn it.
+  validator: >-
+    {% if dotnet_flavor == 'netframework-legacy' and dotnet_toolchain != 'msbuild' %}
+    dotnet_flavor 'netframework-legacy' generates a non-SDK project, which the .NET CLI
+    cannot build. Set dotnet_toolchain to 'msbuild' (the default for this flavor), or pick
+    dotnet_flavor 'netframework' for an SDK-style project that targets .NET Framework.
+    {% endif %}
+
+# Whether this repository publishes a NuGet package. Per-repo rather than
+# org-wide: some repositories are services, some are libraries. `none` emits no
+# CD workflow at all rather than a disabled one.
+packaging:
+  type: str
+  help: Does this repository publish a NuGet package?
+  default: none
+  choices:
+    "No packages — this repo is a service or app": none
+    "NuGet package, published to GitHub Packages": nuget
+
+# Whether this repository gets a starter skeleton, or already has code. Answering
+# no is "adopt mode": an existing repository receives every paved-road file and no
+# src/, tests/ or .sln at all.
+#
+# A wizard prompt and recorded, deliberately not an org default. It is a
+# per-repository fact, and an org default overridden per repo is silently reverted
+# by the next profile-carrying `copier update` — which here would drop a
+# skeleton on top of the repository's real code during a routine version bump,
+# with nothing failing at the time. An unrecorded flag would do the same.
+#
+# The wording above avoids naming the org-default tier: check_profiles.py locates
+# that section by the first comment line mentioning it without also mentioning
+# this one, so such a phrase here would move the section boundary.
+#
+# Existing repositories are unaffected: their .copier-answers.yml has no such key,
+# so `copier update --defaults` takes the default below and keeps its skeleton.
+scaffold_skeleton:
+  type: bool
+  help: Generate a starter project skeleton? Answer no to adopt an existing repo.
+  default: true
+
+# Every build command in the reusable workflows runs with no path argument, and
+# that discovery does not recurse — so a repository whose solution sits in a
+# subfolder stops at MSB1003 with nothing at the root to find. Naming it here
+# passes it to every command instead.
+#
+# Empty is the default and emits no input at all, leaving generated output
+# byte-identical to before this answer existed. Asked only when adopting; a
+# generated skeleton always puts its solution at the root.
+#
+# `is defined and` is defensive: a false `when` makes Copier delete an already
+# recorded answer, and a bare condition on this name was the bug behind the
+# `| default(true)` guards on `_exclude` above.
+solution_path:
+  type: str
+  help: >-
+    Path to the solution or project file to build, relative to the repo root.
+    Leave empty unless it sits somewhere other than the root.
+  default: ""
+  when: "{{ scaffold_skeleton is defined and not scaffold_skeleton }}"
+  # An absolute path or a `..` escape would be baked into a workflow that runs
+  # where it means nothing.
+  validator: >-
+    {% if solution_path and (solution_path.startswith('/') or solution_path.startswith('~') or '..' in solution_path or ':' in solution_path) %}
+    solution_path must be a relative path inside the repository, with no leading
+    slash, no drive letter and no '..' segments, e.g. src/App.sln.
+    Got: '{{ solution_path }}'
+    {% endif %}
+
+# --- Tier 2: org/client defaults ---
+#
+# Never prompted in practice — Copier skips any question whose value is already
+# supplied, so passing an org profile keeps these invisible:
+#
+#   copier copy --data-file profiles/<your-org>.yml <template> <destination>
+#
+# These MUST stay recorded. Do NOT add `when: false`: an unrecorded answer cannot
+# be repointed later, because on update Copier treats the supplied value as a
+# local edit and keeps the old one forever. That would break the repo split.
+#
+# Every default below is a placeholder; real values live in profiles/. See
+# "Profiles" in README.md.
+
+workflow_repo:
+  type: str
+  help: "org/repo holding the reusable workflows the generated repo calls"
+  default: FlyS3c/repo-template-dotnet
+
+# MUST be declared before workflow_ref — a validator can only reference answers
+# already asked. Setting this true is a deliberate, recorded acceptance of the
+# risk, which is the point: it lands where an auditor can see it.
+allow_mutable_workflow_ref:
+  type: bool
+  help: Allow workflow_ref to be a mutable tag instead of a commit SHA (not recommended)
+  default: false
+
+# A commit SHA, never a tag. See "Why workflows are pinned to a commit SHA" in
+# README.md. Resolve one with:
+#   gh api repos/<org>/<repo>/commits/<tag> --jq '.sha'
+#
+# The commits endpoint, not git/ref/tags: that one returns the TAG OBJECT for
+# an annotated tag, a 40-hex value this validator accepts and no runner can
+# resolve. Or let scripts/bump-profile.sh do it.
+workflow_ref:
+  type: str
+  help: Commit SHA of the reusable workflows to pin to
+  default: workflows/v0.1.0
+  validator: >-
+    {%- if not allow_mutable_workflow_ref and not (workflow_ref | regex_search('^[0-9a-fA-F]{40}$')) %}
+    workflow_ref must be a full 40-character commit SHA, not '{{ workflow_ref }}'.
+    A tag can be repointed, which silently changes what every generated repository
+    executes — see CVE-2025-30066. Resolve a tag to its SHA with:
+      gh api repos/{{ workflow_repo }}/commits/{{ workflow_ref }} --jq '.sha'
+    To accept mutable refs deliberately, set allow_mutable_workflow_ref: true.
+    {%- endif %}
+
+# Rendered as a trailing comment beside the pin, so a SHA-pinned repo still shows
+# which version it is on. Same convention as action pins: @<sha> # v1.2.3
+workflow_version:
+  type: str
+  help: Display label for workflow_ref, e.g. workflows/v0.2.0
+  default: workflows/v0.1.0
+
+# The template emits no file that depends on tooling the organization has not
+# said it uses: a config nobody installs advertises checks that never run.
+precommit_enabled:
+  type: bool
+  help: Emit .pre-commit-config.yaml (requires developers to run `pre-commit install`)
+  default: true
+
+# Same rule as above: an organization scanning dependencies elsewhere — Semgrep's
+# supply-chain policy, say — gets no dependabot.yml rather than a second updater
+# opening pull requests nobody triages. Off does not mean unscanned; it means the
+# scanning does not live in this file.
+#
+# Which updater, when there is one, is settled in D15: Dependabot rather than
+# Renovate, because it is native. This answer is only whether.
+dependabot_enabled:
+  type: bool
+  help: Emit .github/dependabot.yml (turn off if dependencies are updated elsewhere)
+  default: true
+
+# Where application SAST runs. `managed` is for an organization whose Semgrep
+# scans are driven outside the pipeline, at enterprise or org level.
+#
+# This does NOT gate a job with `if:`. A skipped job reports as skipped, and
+# GitHub counts a skipped required check as passing — so gating this way would
+# leave a green `SAST` check enforcing nothing. Instead the caller stops emitting
+# the job at all, and the check is genuinely absent.
+#
+# `managed` therefore moves the gate OUT of this pipeline. The Semgrep app's own
+# check has to be made required, or nothing blocks — see the post-generation
+# checklist in the generated README.
+#
+# The two CI values name the EDITION explicitly. Deriving it from whether
+# SEMGREP_APP_TOKEN happens to be present would mean that removing that secret —
+# from this list or from the organization — quietly drops every repository from
+# platform rules to local ones, with the check still green and nothing reporting
+# the change.
+#
+# The default is `ci-platform` and it is load-bearing, not a preference. Copier
+# does NOT error when a recorded answer is not a valid choice: it substitutes
+# this default, silently, on the next `copier update`. Paired with the validator
+# below, that substitution is either correct — the repository has the token, so
+# it really is on platform — or a loud refusal, so someone chooses deliberately.
+# A `ci-community` default would downgrade such a repository without a word.
+#
+# Nothing normally reaches this default: semgrep_mode is Tier 2 and
+# tests/check_profiles.py fails the build if any profile omits it.
+semgrep_mode:
+  type: str
+  help: Where Semgrep SAST runs, and which edition
+  default: ci-platform
+  choices:
+    "In CI, Community Edition — local rulesets, no account": ci-community
+    "In CI, AppSec Platform — needs SEMGREP_APP_TOKEN": ci-platform
+    "Managed outside the pipeline": managed
+
+# Where SCA runs, alongside semgrep_mode rather than folded into it: an
+# organization can run SAST in CI and SCA managed, or either one alone.
+#
+# The vocabulary matches semgrep_mode on purpose — `ci-platform` means the same
+# thing in both. There is NO `ci-community` value, and that absence is the
+# documentation: Semgrep Supply Chain is an AppSec Platform product with no
+# Community Edition, so the list itself says so.
+#
+# Defaults to `none` because of that: any other default would generate a
+# repository whose SCA workflow cannot work for a CE organization.
+#
+# `ci-platform` emits a SEPARATE workflow, not a job in ci.yml: it also runs on
+# a schedule, for CVEs disclosed after a merge, and its blocking policy differs
+# from SAST's.
+#
+# `managed` emits no scan at all — Semgrep's managed scan is the scanner, and its
+# own PR check is the gate. It reads committed lockfiles and nothing else, so it
+# requires `nuget_lockfiles: true` (enforced there). Both `ci-platform` and
+# `managed` get the import that publishes findings to code scanning.
+semgrep_sca_mode:
+  type: str
+  help: Where Semgrep SCA runs (Supply Chain is AppSec Platform only)
+  default: none
+  choices:
+    "Not with Semgrep — scanned elsewhere, or not at all": none
+    "In CI, AppSec Platform — resolves dependencies by building": ci-platform
+    "Managed outside the pipeline": managed
+
+# Which Semgrep deployment to pull findings from, used only under
+# `semgrep_mode: managed`. Managed scanning leaves GitHub with no record of what
+# Semgrep found, so those repositories also get a scheduled workflow that pulls
+# open findings and publishes them to code scanning.
+#
+# Not a secret — it is the organization's identifier in the Semgrep console, and
+# it is rendered into a tracked workflow file. The token that goes with it is,
+# and stays a secret; see the generated README's checklist.
+#
+# The validator only bites under `managed`, where an empty slug would generate a
+# workflow that fails every night at 06:17 against an API it cannot name. That
+# is a generation-time error here instead.
+semgrep_deployment_slug:
+  type: str
+  help: Semgrep deployment slug, required when semgrep_mode is managed
+  default: ""
+  validator: >-
+    {%- if semgrep_mode == 'managed' and not semgrep_deployment_slug %}
+    semgrep_deployment_slug is required when semgrep_mode is 'managed'. It names the
+    Semgrep deployment whose findings are published to code scanning, and without it
+    the generated workflow cannot call the API. Find it in the Semgrep console URL:
+    semgrep.dev/orgs/<slug>/findings
+    {%- elif semgrep_deployment_slug and not (semgrep_deployment_slug | regex_search('^[A-Za-z0-9][A-Za-z0-9._-]*$')) %}
+    semgrep_deployment_slug must be a Semgrep deployment slug — letters, digits,
+    dots, hyphens and underscores, starting with a letter or digit. It goes into a
+    URL path unescaped. Got: '{{ semgrep_deployment_slug }}'
+    {%- endif %}
+
+# A local hook is fast feedback, not the control — it is skippable with
+# --no-verify, and server-side scanning is what cannot be bypassed. ggshield
+# needs GITGUARDIAN_API_KEY per developer, so it is not a free swap.
+secret_scanner:
+  type: str
+  help: Secret scanner to run as a pre-commit hook
+  default: gitleaks
+  choices:
+    "gitleaks (no account needed)": gitleaks
+    "GitGuardian ggshield (needs API key)": ggshield
+    "none (handled server-side)": none
+
+# The other authentication mechanism: some tooling federates via OIDC and wants
+# no secret at all. Permissions only reduce through a reusable-workflow chain, so
+# if the caller does not grant this the tool fails and the fix is here, not in
+# the workflow repo. Defaults false — this mints a token cloud providers trust as
+# this repository's identity.
+ci_oidc:
+  type: bool
+  help: Grant id-token write in CI (only if pipeline tooling authenticates via OIDC)
+  default: false
+
+# Whether generated repositories restore from the organization's GitHub
+# Packages feed. Org-wide rather than per-repo: an organization either has an
+# internal feed or it does not. Off by default — a repo that consumes nothing
+# should not carry a feed it never reaches. It carries the `packages: read`
+# grant either way; see "What the CI caller must grant" in README.md.
+consume_org_packages:
+  type: bool
+  help: Restore NuGet packages from the organization's GitHub Packages feed?
+  default: false
+
+# Commit a packages.lock.json for every project with NuGet dependencies, and fail
+# CI when one is missing or stale. Semgrep's managed Supply Chain scan cannot
+# build: it reads committed lockfiles or nothing, and when it reads nothing it
+# marks findings from the CI scan as fixed. Org-wide because it is a policy, not
+# a property of one service. Off by default: an organization whose Dependabot is
+# on should first confirm Dependabot keeps NuGet lockfiles current.
+nuget_lockfiles:
+  type: bool
+  help: Require a committed, current packages.lock.json in every project with NuGet dependencies?
+  default: false
+  validator: >-
+    {%- if semgrep_sca_mode == 'managed' and not nuget_lockfiles %}
+    semgrep_sca_mode 'managed' requires nuget_lockfiles: true. Semgrep's managed scan
+    cannot build anything: it reads committed packages.lock.json files and nothing
+    else, so without them it sees no dependencies in a packages.config project and
+    only direct ones in an SDK project, and reports the repository as clean.
+    {%- endif %}
+
+# Package ID prefixes that identify an internal package, e.g. ["Contoso."].
+#
+# Drives package source mapping in nuget.config: everything matching a prefix
+# resolves ONLY from the org feed, everything else ONLY from nuget.org. Without
+# it, an internal package ID that someone has also registered publicly can be
+# resolved from nuget.org instead — the package is picked by version across all
+# sources, so a higher public version wins.
+#
+# A LIST because an organization can have more than one convention, and listing
+# only some of them is worse than listing none: mapping is all-or-nothing, so an
+# internal ID left out matches `*` and is then looked for on nuget.org ALONE.
+# If nobody has published that ID there, restore fails with NU1100. If someone
+# has, their package is restored at any version, with no error.
+#
+# Empty emits no mapping at all, which leaves the hole open. Empty by default
+# because every package including transitive ones must match a pattern once
+# mapping exists, so it cannot be switched on for an org with no convention.
+internal_package_prefixes:
+  type: yaml
+  help: 'Package ID prefixes for internal packages, e.g. ["Contoso."] (empty disables source mapping)'
+  default: []
+  validator: >-
+    {%- if internal_package_prefixes is string %}
+    internal_package_prefixes must be a LIST, e.g. ["Contoso."]. A bare string is
+    iterated character by character, emitting one pattern per letter — a mapping
+    that looks configured and routes nothing. Got: '{{ internal_package_prefixes }}'
+    {%- elif internal_package_prefixes | select('equalto', '') | list %}
+    internal_package_prefixes must not contain an empty entry: it renders as the
+    pattern `*`, which claims every package for the internal feed.
+    {%- elif '*' in (internal_package_prefixes | join('')) %}
+    internal_package_prefixes entries must not contain `*` — the template appends
+    one. `Contoso.*` would render as `Contoso.**`.
+    {%- endif %}
+
+# NuGet registry host for GitHub Packages. Instance-wide, not per-repo.
+#
+# github.com and a data-residency tenant do not differ by domain alone —
+# github.com carries an extra `pkg.` segment that GHE.com does not:
+#
+#   github.com        -> nuget.pkg.github.com
+#   octocorp.ghe.com  -> nuget.octocorp.ghe.com
+#
+# So this is recorded rather than derived from ${{ github.server_url }}: the two
+# forms are not one transform, and a wrong value fails at publish time on a
+# version number that can never be reissued.
+package_registry_host:
+  type: str
+  help: NuGet registry host for GitHub Packages (nuget.SUBDOMAIN.ghe.com on a data-residency tenant)
+  default: nuget.pkg.github.com
+
+# Signed SLSA provenance for published packages, via Sigstore. On by default:
+# for a repository that publishes at all, an unsigned artifact is the weaker
+# posture, and this needs no code-signing certificate to fix that.
+#
+# The escape hatch exists because availability is a property of the
+# organization's GitHub plan, not of the pipeline. Turning it off leaves the
+# permissions in place and skips the step, so a plan that cannot attest still
+# publishes rather than failing every release.
+provenance_attestation:
+  type: bool
+  help: Attach signed SLSA build provenance to published packages?
+  default: true
+
+# A signed CycloneDX SBOM for published packages: a second attestation on the
+# same file, listing what the package depends on. On by default for the same
+# reason as provenance, and with the same escape hatch, which also covers a
+# build the SBOM generator cannot read. Off skips the steps and keeps the grants.
+sbom_attestation:
+  type: bool
+  help: Attach a signed CycloneDX SBOM to published packages?
+  default: true
+
+dotnet_target:
+  type: str
+  help: Org standard target framework for modern .NET (ignored when flavor is netframework)
+  default: net10.0
+
+# --- Computed values: never prompted, never recorded ---
+#
+# `when: false` makes these derived rather than answered, recomputed on every
+# copy and update — rename the project and the namespace follows. This is the ONE
+# correct use of `when: false`; it is wrong for the Tier 2 defaults above.
+
+# my-service -> MyService, acme.sample-library -> ACME.SampleLibrary's shape
+# (C# identifiers cannot contain hyphens).
+#
+# Title-cased per dot-separated segment, not across the whole string: Jinja's
+# `title` treats hyphens and whitespace as word boundaries but NOT dots, so a
+# single pass over `acme.sample-library` yields `Acme.sampleLibrary`.
+project_namespace:
+  type: str
+  when: false
+  default: "{{ project_name.split('.') | map('replace', '-', ' ') | map('title') | map('replace', ' ', '') | join('.') }}"
+
+# Every Framework flavor pins net48; modern .NET follows the Tier 2 org standard.
+# Written as `!= 'net'` so a fourth flavor cannot silently fall through to the
+# modern branch and emit a TFM the project cannot target.
+dotnet_tfm:
+  type: str
+  when: false
+  default: "{% if dotnet_flavor != 'net' %}net48{% else %}{{ dotnet_target }}{% endif %}"
+
+# Non-SDK csproj spells the framework <TargetFrameworkVersion>v4.8</>; the
+# SDK-style form is silently ignored there, producing a project that targets
+# whatever MSBuild defaults to. Separate from dotnet_tfm because the mapping is
+# not mechanical (net48 -> v4.8, net472 -> v4.7.2). Empty for SDK-style flavors.
+dotnet_tfv:
+  type: str
+  when: false
+  default: "{% if dotnet_flavor == 'netframework-legacy' %}v4.8{% endif %}"
+
+# Windows is required when EITHER holds: the toolchain is msbuild (Build Tools
+# are Windows-only), or the flavor is any .NET Framework (its tests cannot run on
+# Linux). Derived rather than asked — satisfying one condition and missing the
+# other renders correctly and fails in CI.
+#
+# Linux is pinned to ubuntu-24.04, not ubuntu-latest: on ubuntu-26.04 the
+# dotnet-coverage profiler does not attach ("Profiler was not initialized") and
+# every report comes back empty. Move back once a dotnet-coverage release works
+# there; template CI's "Example builds and tests" proves it either way.
+dotnet_runner:
+  type: str
+  when: false
+  default: "{% if dotnet_toolchain == 'msbuild' or dotnet_flavor != 'net' %}windows-latest{% else %}ubuntu-24.04{% endif %}"
+
+# The GitHub host, for the `gh --hostname` the generated README's commands need:
+# without it `gh` addresses github.com. Derived from the registry host because
+# nothing else records it, and the two map one way only: github.com's registry
+# is nuget.pkg.github.com, a GHE.com tenant's is nuget.<tenant>.ghe.com.
+github_host:
+  type: str
+  when: false
+  default: "{% if package_registry_host.startswith('nuget.pkg.') %}{{ package_registry_host[10:] }}{% elif package_registry_host.startswith('nuget.') %}{{ package_registry_host[6:] }}{% else %}{{ package_registry_host }}{% endif %}"

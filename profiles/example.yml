@@ -1,0 +1,122 @@
+# Example profile — the org-wide answers shared by every repository in an
+# organization. Per-repository choices are asked in the wizard and never belong
+# here. See "The tier model" and "Profiles" in README.md.
+#
+# Copy to profiles/flys3c.yml and pass it on generation AND update. Note the
+# flags differ — without --defaults, update aborts asking for a terminal and
+# leaves an empty diff that looks like "already up to date":
+#
+#   copier copy   --data-file profiles/flys3c.yml <template> <destination>
+#   copier update --defaults --data-file profiles/flys3c.yml
+#
+# Nothing secret belongs in a profile. These values are names and refs, and every
+# one is copied into each generated repository's .copier-answers.yml.
+#
+# The root .gitignore tracks only this example, because this repository is
+# published publicly and a real profile names real infrastructure. A fork may
+# reasonably invert that rule and commit its own.
+
+# Relocating the workflows — into a client's own organization, say — is a change
+# to these two values and nothing else.
+workflow_repo: FlyS3c/repo-template-dotnet
+
+# PIN TO A COMMIT SHA, NOT A TAG. A tag can be repointed, silently changing what
+# every consuming repository executes — see "Why workflows are pinned to a commit
+# SHA" in README.md. Resolve one with:
+#   gh api repos/<org>/<repo>/commits/<tag> --jq '.sha'
+# or let scripts/bump-profile.sh resolve and write both values.
+#
+# QUOTE IT: an unquoted all-digit value is parsed as a number and fails
+# validation with a confusing message.
+workflow_ref: "0000000000000000000000000000000000000000"
+
+# Generation refuses a non-SHA workflow_ref unless this is true — a deliberate,
+# recorded acceptance of the risk, visible in every generated repo's answers file.
+allow_mutable_workflow_ref: false
+# Human-readable label for the SHA above, rendered beside it in the caller.
+workflow_version: workflows/v0.1.0
+
+# Grant `id-token: write` in generated CI callers. True only if the pipeline
+# tooling federates via OIDC rather than using a token. Permissions only reduce
+# down a reusable-workflow chain, so an OIDC tool fails unless the caller grants
+# this. False by default — it mints a token cloud providers trust as that
+# repository's identity.
+ci_oidc: false
+
+# Restore from the organization's GitHub Packages feed. Set true once the org
+# publishes internal packages; it adds the feed and the local restore
+# instructions. The packages: read grant is unconditional either way.
+consume_org_packages: false
+
+# Commit packages.lock.json for every project with NuGet dependencies, enforced in
+# CI. Needed for Semgrep's managed Supply Chain scan, which reads committed
+# lockfiles only. Dependabot is on below: confirm it keeps NuGet lockfiles current
+# before turning this on.
+nuget_lockfiles: false
+
+# Prefixes identifying internal packages, e.g. ["Contoso."]. Set these and every
+# matching ID resolves only from the org feed — the defence against an internal
+# name being resolved from nuget.org instead. Empty leaves that open.
+#
+# List EVERY internal convention. One left out matches `*` and is sought on
+# nuget.org alone, where anyone who publishes that ID has their package restored.
+internal_package_prefixes: []
+
+# Where GitHub Packages lives for this instance. Keep the default on github.com.
+# On GitHub Enterprise Cloud with data residency it is nuget.<subdomain>.ghe.com
+# — note the missing `pkg.` segment, which is why this is not derived.
+package_registry_host: nuget.pkg.github.com
+
+# Sign published packages with SLSA build provenance through Sigstore. On by
+# default; no code-signing certificate is involved. Set false only if the
+# organization's GitHub plan cannot record attestations — the release then
+# publishes unsigned instead of failing.
+provenance_attestation: true
+
+# Attach a CycloneDX SBOM to each published package, attested the same way as
+# the provenance, so `gh attestation verify` can prove what the package
+# depends on. On by default; set false on the same grounds as above.
+sbom_attestation: true
+
+# Org standard for modern .NET; Framework flavors ignore it and pin net48.
+# Bumping this and running `copier update` across the fleet is how an org-wide
+# upgrade is delivered, with no regeneration.
+dotnet_target: net10.0
+
+# Emit .pre-commit-config.yaml at all. False for an organization that does not
+# use pre-commit, rather than shipping a config nobody installs.
+precommit_enabled: true
+
+# Dependencies are updated by Dependabot here. An organization scanning them
+# elsewhere sets this false and gets no dependabot.yml.
+dependabot_enabled: true
+
+# gitleaks | ggshield | none. Choose `none` when detection is already handled
+# server-side — a local hook is fast feedback, not the control.
+secret_scanner: gitleaks
+
+# ci-community | ci-platform | managed. The CI values name the EDITION, so the
+# scan cannot silently degrade when a token goes missing — `ci-platform` forwards
+# SEMGREP_APP_TOKEN and has no Community Edition to fall back to if it is unset.
+# `managed` removes the SAST job entirely, so the gate must be re-established by
+# making the Semgrep app's own check required. Nothing here can verify that.
+#
+# ci-community here because this example assumes no Semgrep account.
+semgrep_mode: ci-community
+
+# none | ci-platform | managed. Semgrep Supply Chain is AppSec Platform only,
+# which is why there is no ci-community value. `ci-platform` emits a separate
+# push-triggered workflow that resolves dependencies by BUILDING the project —
+# never on a pull request, because that would execute code a pull request
+# chose. Default none: an org without the platform cannot use the others.
+semgrep_sca_mode: none
+
+# Semgrep deployment to pull findings from, used only under `semgrep_mode:
+# managed`. Those repositories emit no SAST job, so a scheduled workflow
+# publishes Semgrep's findings to code scanning instead — this names the
+# deployment it asks. Required when managed; ignored otherwise.
+#
+# Not a secret. The token that goes with it is: set SEMGREP_API_TOKEN as an
+# ORGANIZATION secret, with Web API scope, and every generated repository
+# inherits it.
+semgrep_deployment_slug: ""

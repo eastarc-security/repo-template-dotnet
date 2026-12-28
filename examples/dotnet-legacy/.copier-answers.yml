@@ -1,0 +1,40 @@
+# This file records the answers used to generate this repository, and the
+# template version it came from. It is what makes `copier update` possible.
+#
+# Do not edit by hand. Editing it convinces Copier that these answers produced
+# the current files when they did not, and updates will then merge incorrectly.
+#
+# To receive template changes, from the repository root:
+#
+#   copier update --defaults --data-file <path to your organization's profile>
+#
+# Both flags are required, and neither failure announces itself: without
+# --defaults the command finds no terminal and leaves an empty diff; without
+# --data-file the workflow pin never moves. README.md, "About this repository".
+_commit: <normalized for the committed example>
+_src_path: <normalized for the committed example>
+allow_mutable_workflow_ref: false
+ci_oidc: false
+consume_org_packages: false
+dependabot_enabled: true
+dotnet_flavor: netframework-legacy
+dotnet_target: net10.0
+dotnet_toolchain: msbuild
+internal_package_prefixes: []
+nuget_lockfiles: false
+owning_team: '@your-org/platform'
+package_registry_host: nuget.pkg.github.com
+packaging: none
+precommit_enabled: true
+project_description: Example output of the paved-road template
+project_name: dotnet-legacy
+provenance_attestation: true
+sbom_attestation: true
+scaffold_skeleton: true
+secret_scanner: gitleaks
+semgrep_deployment_slug: ''
+semgrep_mode: ci-community
+semgrep_sca_mode: none
+workflow_ref: '0000000000000000000000000000000000000000'
+workflow_repo: FlyS3c/repo-template-dotnet
+workflow_version: workflows/v0.1.0

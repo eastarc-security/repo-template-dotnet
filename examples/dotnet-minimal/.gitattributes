@@ -1,0 +1,47 @@
+# Line endings.
+#
+# `text=auto` is the half CI depends on. It normalizes text files to LF IN THE
+# REPOSITORY whatever `core.autocrlf` a given developer has set. Without it a
+# contributor running `core.autocrlf=false` — not unusual on Windows — commits
+# CRLF verbatim, the Linux runner checks out exactly that, and the failure reads
+# as something unrelated: a `run:` block reporting `$'\r': command not found`,
+# or a script reporting `bad interpreter: /usr/bin/env bash^M`.
+#
+# Deliberately NOT `* text=auto eol=lf`, which is what the repo-template-dotnet template
+# repository uses on itself. `eol=lf` additionally forces LF in the WORKING
+# TREE on every platform. The template needs that because its `examples/` are
+# generated output and Copier always writes LF, so on Windows the working tree
+# would disagree with what Git wants to check out and the drift check — which
+# gates on `git status --porcelain` — could never pass. No such check exists in
+# a generated repository, so that reason does not carry over.
+#
+# What is left is a plain convention call, and this is a .NET repository:
+# platform-native in the working tree is what Visual Studio and the wider .NET
+# ecosystem assume. Note the choice does NOT affect diffs either way — under
+# `text=auto` the committed form is LF regardless of what is on disk.
+* text=auto
+
+# EXPECTED, not a defect: on Windows `git add` prints
+# `warning: ... LF will be replaced by CRLF the next time Git touches it`
+# for files Copier wrote with LF. That warning is `core.safecrlf` correctly
+# reporting the round-trip implied by the line above — LF on disk now, CRLF
+# after the next checkout, LF in the repository throughout. Adding `eol=lf` to
+# silence it would trade the convention above for cosmetics.
+
+# The exception. A shell script is executed by a POSIX shell even when it lives
+# in a Windows working tree — WSL, Git Bash, a container build that COPYs the
+# checkout — and to bash a CR is not whitespace. `text=auto` alone would leave
+# CRLF here on a Windows checkout, so this pins the working-tree form too.
+#
+# A freshly generated repository contains no `.sh` files. This is here so the
+# first one added is already correct, rather than being found by a broken CI run.
+*.sh    text eol=lf
+
+# Excluded from end-of-line conversion and from textual diffing. `text=auto`
+# already detects binary content by inspection; naming the extensions makes it a
+# rule rather than a guess.
+*.png   binary
+*.ico   binary
+*.jpg   binary
+*.gif   binary
+*.snk   binary

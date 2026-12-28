@@ -1,0 +1,68 @@
+# This workflow is intentionally thin. It only chooses a trigger and calls a
+# versioned reusable workflow owned by the platform team.
+#
+# A separate workflow rather than a job in ci.yml, so `supply-chain / SCA` is a
+# check that can be required independently of `security / SAST` — the two have
+# different blocking policies and a fleet ruleset should be able to name one
+# without the other.
+#
+# It DOES run on pull requests, and that is the point: a dependency with a known
+# CVE has to be visible while the pull request is still open. The push trigger
+# stays as well, for vulnerabilities disclosed after a merge — a dependency that
+# was clean when it landed does not stay clean.
+#
+# This file is owned by the platform team via CODEOWNERS. If it does not do
+# something you need, ask {{ owning_team }} rather than editing it.
+name: Supply chain
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Without this a quiet repository is never re-scanned. The pull-request scan
+  # is diff-aware, so it can only ever catch a dependency this change ADDS — it
+  # is blind by construction to one that was clean when it merged and had a CVE
+  # disclosed against it later, which is most dependency risk. Nothing else here
+  # re-evaluates what is already on the default branch.
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+# Nothing by default at the workflow level. The job grants only what it needs,
+# so a job added later starts from zero rather than inheriting.
+permissions: {}
+
+# Never cancel a run in flight: a half-finished resolution reports a dependency
+# set that was never real.
+concurrency:
+  group: {% raw %}${{ github.workflow }}{% endraw %}
+  cancel-in-progress: false
+
+jobs:
+  # Job id, NOT a label. The check reads `supply-chain / SCA`, composed from this
+  # id and the called job's name. CHANGING THIS RENAMES A REQUIRED STATUS CHECK,
+  # and a branch-protection rule naming a check that does not exist is not an
+  # error — it silently stops being required.
+  supply-chain:
+    permissions:
+      # Declared here AND by the called job. Permissions only REDUCE down a
+      # reusable-workflow chain, so the called job's block is its effective set
+      # and a caller granting less than it declares silently takes that away.
+      contents: read # check out the repository to resolve its manifests
+{%- if consume_org_packages %}
+      packages: read # resolve internal packages from the organization feed
+{%- endif %}
+    # Pinned to an immutable commit SHA, not a tag. A tag can be repointed,
+    # which would silently change what this repository executes.
+    uses: {{ workflow_repo }}/.github/workflows/_semgrep-sca.yml@{{ workflow_ref }}{% if workflow_version %} # {{ workflow_version }}{% endif %}
+{%- if consume_org_packages %}
+    with:
+      consume-org-packages: true
+      package-registry-host: {{ package_registry_host }}
+{%- endif %}
+    secrets:
+      # Forwarded unconditionally, unlike the SAST token: Supply Chain has no
+      # Community Edition, so there is no mode this runs in without it. An unset
+      # secret surfaces as exit 13 and fails the job rather than scanning
+      # nothing quietly.
+      SEMGREP_APP_TOKEN: {% raw %}${{ secrets.SEMGREP_APP_TOKEN }}{% endraw %}

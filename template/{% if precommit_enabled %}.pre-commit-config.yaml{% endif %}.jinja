@@ -1,0 +1,116 @@
+# Local checks that run before a commit is created.
+#
+# These are the FAST feedback layer, not the control. A developer can bypass all
+# of it with `git commit --no-verify`, and a pull request from a fork never runs
+# it at all. Every rule that matters is also enforced in CI.
+#
+# One-time setup on each developer machine (per clone — .git/hooks is not
+# version controlled):
+#
+#     uv tool install pre-commit
+#     pre-commit install
+#
+# Run against everything rather than just staged files:
+#
+#     pre-commit run --all-files
+repos:
+{%- if secret_scanner == 'gitleaks' %}
+  # ---------------------------------------------------------------------------
+  # Secret scanning — gitleaks
+  # ---------------------------------------------------------------------------
+  # A secret caught here is a non-event. The same secret pushed is a rotation,
+  # because git history retains it even after the file changes.
+  #
+  # This is fast feedback, not the control: server-side scanning (GitHub push
+  # protection, or a vendor app) is what cannot be bypassed.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+{%- elif secret_scanner == 'ggshield' %}
+  # ---------------------------------------------------------------------------
+  # Secret scanning — GitGuardian ggshield
+  # ---------------------------------------------------------------------------
+  # Requires GITGUARDIAN_API_KEY in each developer's environment. Without it the
+  # hook fails rather than silently passing — which is the correct behavior, but
+  # means onboarding must cover it.
+  - repo: https://github.com/GitGuardian/ggshield
+    rev: v1.53.0
+    hooks:
+      - id: ggshield
+        language_version: python3
+        stages: [pre-commit]
+{%- else %}
+  # ---------------------------------------------------------------------------
+  # Secret scanning — intentionally not run here
+  # ---------------------------------------------------------------------------
+  # Handled server-side for this organization (GitHub push protection and/or a
+  # vendor app). A third scanner locally would add a second findings queue and
+  # slow every commit, without catching anything the server-side control misses.
+  # Verify that server-side scanning is actually enabled — see the
+  # post-generation checklist in README.md.
+{%- endif %}
+
+  # ---------------------------------------------------------------------------
+  # General hygiene
+  # ---------------------------------------------------------------------------
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      # Catches `<<<<<<<` markers, including ones left by an unresolved
+      # `copier update` — valid text, easy to miss in a large diff, broken code.
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      # Repositories are shared across Windows and macOS/Linux; inconsistent line
+      # endings turn every future diff into noise.
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      # A large file is usually a build artefact or a data dump committed by
+      # accident. Both are painful to remove later.
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      # Case-only filename collisions break checkout on Windows and macOS.
+      - id: check-case-conflict
+
+  # ---------------------------------------------------------------------------
+  # GitHub Actions static analysis
+  # ---------------------------------------------------------------------------
+  # zizmor catches workflow misconfigurations that are invisible in review:
+  # unpinned actions, overbroad permissions, template injection into `run:`
+  # blocks, and `pull_request_target` misuse. Offline mode needs no token.
+  #
+  # Default persona deliberately, not `--persona=pedantic`: pedantic includes
+  # style findings such as unnamed jobs, and blocking a commit on those is how
+  # developers learn to pass --no-verify.
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.30.1
+    hooks:
+      - id: zizmor
+        args: [--no-online-audits]
+
+  # ---------------------------------------------------------------------------
+  # .NET formatting
+  # ---------------------------------------------------------------------------
+{%- if dotnet_flavor == 'netframework-legacy' %}
+  # Runs on non-SDK projects too. `dotnet format` loads the solution through
+  # MSBuildWorkspace rather than the SDK project system, so a legacy .csproj is
+  # opened by the same MSBuild that builds it. Verified against this shape
+  # rather than assumed — it was expected to fail here and does not.
+  #
+  # It does need the .NET SDK on PATH, which a machine building this repository
+  # may not otherwise require. If that becomes a problem, drop the hook rather
+  # than leaving developers with a check they cannot run.
+{%- endif %}
+  - repo: local
+    hooks:
+      - id: dotnet-format
+        name: dotnet format
+        # Verify only — never rewrite files underneath a commit in progress.
+        entry: dotnet format --verify-no-changes --no-restore
+        language: system
+        types_or: [c#]
+        # dotnet format works on the solution, not on individual files.
+        pass_filenames: false

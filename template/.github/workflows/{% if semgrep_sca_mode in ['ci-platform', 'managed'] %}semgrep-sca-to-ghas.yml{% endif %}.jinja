@@ -1,0 +1,61 @@
+# This workflow is intentionally thin. It only sets a schedule and calls a
+# versioned reusable workflow owned by the platform team.
+#
+# WHY IT EXISTS: Supply Chain blocks a pull request only on what that pull
+# request INTRODUCES. A CVE disclosed later against a dependency that merged
+# clean is introduced by nothing, so it blocks nothing, and without this its only
+# home is the Semgrep console. This publishes that backlog to code scanning,
+# beside every other scanner's findings. It reads Semgrep's API, so it works the
+# same whether the findings came from the CI scan or Semgrep's managed scan.
+#
+# SEPARATE FROM semgrep-to-ghas.yml, and gated on a different answer. That one
+# exists when `semgrep_mode` is managed; this one when `semgrep_sca_mode` is
+# ci-platform or managed. A repository can have either without the other.
+#
+# It does NOT scan, and it does NOT run on pull requests — so it cannot block a
+# merge and cannot fail a build.
+#
+# This file is owned by the platform team via CODEOWNERS. If it does not do
+# something you need, ask {{ owning_team }} rather than editing it.
+name: Semgrep Supply Chain to code scanning
+
+on:
+  # An hour after the CI supply-chain scan's own schedule, so a nightly scan's
+  # findings are on the platform before this reads them. Under managed scanning
+  # there is no nightly scan to wait for, and the hour costs nothing.
+  schedule:
+    - cron: "41 7 * * *"
+  # For pulling findings in as soon as a fix lands, rather than waiting for the
+  # next scheduled run.
+  workflow_dispatch:
+
+# Nothing by default at the workflow level. The job grants only what it needs,
+# so a job added later starts from zero rather than inheriting.
+permissions: {}
+
+# Never cancel a run in flight. An upload that is cancelled halfway does not
+# leave the previous alerts alone — the next complete run is what restores them.
+concurrency:
+  group: {% raw %}${{ github.workflow }}{% endraw %}
+  cancel-in-progress: false
+
+jobs:
+  # Not a status check: this workflow never runs on a pull request, so this job
+  # id appears in no branch-protection rule and renaming it breaks nothing.
+  semgrep-sca:
+    permissions:
+      # Declared here AND by the called job. Permissions only REDUCE down a
+      # reusable-workflow chain, so the called job's block is its effective set
+      # and a caller granting less than it declares silently takes that away.
+      contents: read # download the action from the workflow repository
+      security-events: write # upload SARIF to code scanning
+      actions: read # upload-sarif reads the workflow run; required in a PRIVATE repository
+    # Pinned to an immutable commit SHA, not a tag. A tag can be repointed,
+    # which would silently change what this repository executes.
+    uses: {{ workflow_repo }}/.github/workflows/_semgrep-sca-to-ghas.yml@{{ workflow_ref }}{% if workflow_version %} # {{ workflow_version }}{% endif %}
+    with:
+      deployment-slug: {{ semgrep_deployment_slug }}
+    secrets:
+      # Needs WEB API scope — the same organization secret the SAST import uses.
+      # The agent token `semgrep ci` uses is a different scope and returns 401.
+      SEMGREP_API_TOKEN: {% raw %}${{ secrets.SEMGREP_API_TOKEN }}{% endraw %}

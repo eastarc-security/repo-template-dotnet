@@ -1,0 +1,66 @@
+# Reusable workflow, consumed by generated repositories. Tier 3: the category,
+# the tool pins and what counts as an open finding belong here, not in the
+# generated caller.
+#
+# Called only by repositories with `semgrep_mode: managed`. Those repositories
+# emit no SAST job — Semgrep scans them from its own platform — so without this
+# none of those findings ever reach GitHub. This is what closes that gap.
+#
+# NOT part of CI. It runs on a schedule against the default branch and reports
+# nothing on a pull request, so it can never block a merge.
+name: Reusable Semgrep to code scanning
+
+on:
+  workflow_call:
+    inputs:
+      deployment-slug:
+        description: Semgrep deployment slug.
+        required: true
+        type: string
+    secrets:
+      SEMGREP_API_TOKEN:
+        description: Semgrep token with Web API scope.
+        required: true
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish findings
+    # Deliberately not a caller input: this calls an HTTP API and writes SARIF.
+    # Nothing about it follows the build onto a Windows runner.
+    runs-on: ubuntu-latest
+    permissions:
+      # A called job's permissions are its EFFECTIVE set, not a ceiling (D21) —
+      # so these are declared here AND by the caller, and the caller granting
+      # more does not widen them.
+      contents: read # download the action from FlyS3c/workflows
+      security-events: write # upload SARIF to code scanning
+      actions: read # upload-sarif reads the workflow run; required in a PRIVATE repository
+    steps:
+      # The action lives in FlyS3c/workflows, not here: it reads findings
+      # Semgrep has already produced, so nothing in it is .NET-specific and
+      # every language template would otherwise carry its own copy.
+      #
+      # Pinned to an immutable commit SHA, not a tag — a tag can be repointed,
+      # which would silently change what runs. This is a SECOND pin: bumping
+      # `workflow_ref` in a caller does not move it, so it is updated here when
+      # the shared action releases.
+      - name: Fetch, convert and upload
+        # Behaviour-preserving: `issue-type` and `category` default to `sast` and
+        # `semgrep-managed`, which is exactly what v0.0.1 did unconditionally.
+        # What the bump buys is the fixes that came with them — the query now
+        # states `issue_type` instead of relying on the API default, findings for
+        # another repository abort rather than being published here, and the
+        # deprecated `rule_name`/`rule_message` fields have a fallback.
+        #
+        # Both ghas workflows pin the SAME release on purpose. Two pins to one
+        # action at different versions is the drift this repository keeps removing.
+        uses: FlyS3c/workflows/semgrep-to-ghas@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        with:
+          deployment-slug: ${{ inputs.deployment-slug }}
+          semgrep-api-token: ${{ secrets.SEMGREP_API_TOKEN }}
+          # The default branch, not github.ref: a workflow_dispatch from a topic
+          # branch would otherwise pull findings for a ref Semgrep never scanned
+          # and close every alert on main.
+          ref: refs/heads/${{ github.event.repository.default_branch }}

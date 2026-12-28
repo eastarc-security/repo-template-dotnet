@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- SDK-style, but targeting .NET Framework: the middle shape. -->
+    <TargetFramework>net48</TargetFramework>
+  </PropertyGroup>
+</Project>

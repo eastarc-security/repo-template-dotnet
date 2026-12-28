@@ -1,0 +1,61 @@
+<Project>
+
+  <!--
+    Central build settings for every project in this repository.
+
+    These are paved-road defaults. They apply to projects that do not exist yet,
+    which is the point: a developer adding a new project inherits them without
+    having to know they exist.
+
+    This file still applies to non-SDK projects — Directory.Build.props is an
+    MSBuild feature, not an SDK one — but only because each .csproj imports
+    Microsoft.Common.props. Remove that import from a project and it silently
+    stops inheriting everything below.
+  -->
+
+  <PropertyGroup>
+    <!-- No <TargetFramework> here. Non-SDK projects declare
+         <TargetFrameworkVersion>v4.8</TargetFrameworkVersion> in the .csproj itself,
+         and the SDK-style property is ignored rather than rejected — so setting
+         it here would look like it pinned the framework while doing nothing. -->
+    <LangVersion>latest</LangVersion>
+
+    <!-- Nullable reference types catch a whole class of NullReferenceException
+         at compile time. Verified to work in non-SDK projects too: the
+         compiler honours it, so CS86xx warnings do appear. They are warnings
+         rather than errors here — see below. -->
+    <Nullable>enable</Nullable>
+
+    <!--
+      Deliberately lenient, and deliberately different from the strict default.
+
+      Warnings-as-errors is off. This flavor exists for code that predates the
+      analyzers, so switching them on as errors turns a pre-existing warning
+      backlog into a build failure on day one — the same adoption risk the
+      Semgrep policy exists to avoid, arriving through a different door.
+
+      The CA analyzer properties are absent rather than set to something
+      permissive, and that is the important part. EnableNETAnalyzers,
+      AnalysisMode and AnalysisLevel are .NET SDK properties, and the CA rules
+      reach an SDK-style project through a package reference the SDK's targets
+      add implicitly — machinery this project format never runs. Setting them
+      here would risk a security control that reads as configured and enforces
+      nothing, which is worse than visibly having none.
+
+      So: the CA rules are NOT running in this repository. Adding those three
+      properties will not change that on its own.
+
+      The ratchet, when the team is ready:
+        1. Add Microsoft.CodeAnalysis.NetAnalyzers to each packages.config. This
+           is what actually brings the rules in; there is no implicit reference
+           to fall back on here.
+        2. Fix or explicitly suppress what it reports.
+        3. Set TreatWarningsAsErrors to true below.
+    -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+
+    <!-- Deterministic output; required if builds are ever to be reproducible. -->
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+</Project>

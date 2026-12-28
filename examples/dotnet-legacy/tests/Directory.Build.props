@@ -1,0 +1,20 @@
+<Project>
+
+  <!--
+    Test-project overrides. Everything else is inherited from the repository-root
+    Directory.Build.props via this import — without it, MSBuild would use the
+    nearest file only and test projects would silently lose the analyzer and
+    nullable settings.
+  -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <!--
+      CA1707 forbids underscores in member names, which collides with the
+      near-universal xUnit convention Method_Scenario_ExpectedResult.
+      Relaxed for tests only; production code keeps the rule.
+    -->
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- TargetFramework, nullable, analyzers and warnings-as-errors all come from
+       Directory.Build.props at the repository root. Keep this file minimal. -->
+
+</Project>

@@ -1,0 +1,992 @@
+# This repository's own CI, not a reusable workflow — so it stays behind when the
+# `_*.yml` workflows are extracted. See "Repository layout" in README.md.
+name: Template CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -Eeuo pipefail {0}
+
+jobs:
+  profiles:
+    name: Profile completeness
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install PyYAML
+        run: python3 -m pip install --quiet --disable-pip-version-check pyyaml
+
+      # A Tier 2 answer missing from the example profile does not error — it
+      # silently becomes a wizard prompt. This turns that into a failed build.
+      - name: Every Tier 2 answer is present in every profile
+        run: python3 tests/check_profiles.py
+
+      # Rewriting a pin by hand is what bump-profile exists to avoid; a YAML
+      # round-trip would discard the comments these files mostly consist of.
+      - name: Bumping a profile rewrites only the pin
+        run: python3 tests/profile_bump.py
+
+      # SAST picks a step from the event AND the edition. A gap means no scan
+      # runs and the job still reports success.
+      - name: The scan workflows are wired to the shared action correctly
+        run: python3 tests/scan_wiring.py
+
+      # Legacy projects declare packages in packages.config, which Semgrep cannot
+      # read. The step that rewrites it into a lockfile lives inline in
+      # _semgrep-sca.yml; this runs that exact code against fixtures.
+      - name: Legacy dependencies are converted into a lockfile Semgrep reads
+        run: python3 tests/sca_lockfile.py
+
+      # Under nuget_lockfiles the build fails when a lockfile is missing or stale.
+      # The check lives inline in _dotnet-ci.yml; this runs it in throwaway git
+      # repositories, one per way a lockfile can be missing, stale or uncommitted.
+      - name: Missing or stale lockfiles fail the build
+        run: python3 tests/lockfile_check.py
+
+      # A release whose attestation step runs after the push, or attests a file
+      # other than the one pushed, still publishes. Just without the evidence.
+      - name: The release attests what it publishes, before publishing it
+        run: python3 tests/cd_wiring.py
+
+      # `git describe` decides what copier records as a repository's template
+      # version, and it picks by tagger DATE — so a check run in one second sees
+      # the tie broken by refname instead and looks correct.
+      - name: Release tags label the stream they claim
+        run: ./tests/tag-release-proof.sh
+
+      # Every test above is listed BY HAND, in this file, in whichever job has
+      # the setup it needs. A forgotten line is a test that silently never runs,
+      # which is how tests/profile_bump.py spent two releases passing only on
+      # the author's machine. This is the check that noticed.
+      #
+      # Discovery would remove the list, but not honestly: these tests need
+      # different setup — copier, a git identity, a Windows runner — so a single
+      # loop would either run them without it or quietly skip them.
+      - name: Every test is run by this workflow
+        run: |
+          # Reads the `run:` blocks rather than grepping the file. The first
+          # version of this grepped for the filename anywhere, which the comment
+          # above satisfies — it passed while the test was unreferenced, the
+          # exact failure it exists to catch.
+          python3 - <<'CHECK'
+          import pathlib, sys, yaml
+
+          ci = pathlib.Path(".github/workflows/template-ci.yml")
+          doc = yaml.safe_load(ci.read_text(encoding="utf-8"))
+          commands = "\n".join(
+              step.get("run", "")
+              for job in doc["jobs"].values()
+              for step in job.get("steps", [])
+          )
+
+          missing = [
+              str(t)
+              for pattern in ("*.py", "*.sh", "*.ps1")
+              for t in sorted(pathlib.Path("tests").glob(pattern))
+              if str(t) not in commands
+          ]
+          for t in missing:
+              print(f"::error file={t}::{t} is never run — add it to a job in {ci}")
+          sys.exit(1 if missing else 0)
+          CHECK
+
+  workflow-analysis:
+    name: Workflow analysis
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install zizmor
+        run: python3 -m pip install --quiet --disable-pip-version-check zizmor==1.30.1
+
+      # Generated repos get zizmor twice (their CI and their pre-commit hook);
+      # this job is what checks OUR OWN. --persona=pedantic matches
+      # what is run locally — a more lenient CI would let a finding pass here and
+      # fail on a developer's machine.
+      - name: zizmor — our own GitHub Actions
+        run: zizmor --no-online-audits --persona=pedantic .
+
+  examples:
+    name: Examples drift
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Copier resolves template versions from git history and tags, so a
+          # shallow clone would generate from the wrong ref — or fail outright.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Copier
+        run: python3 -m pip install --quiet --disable-pip-version-check copier==9.17.1
+
+      # Regenerates in place from HEAD, so the check tests THIS change rather
+      # than the last released tag.
+      - name: Regenerate examples
+        run: ./scripts/regenerate-examples.sh
+
+      # The committed examples are what someone reads to understand the paved
+      # road without installing anything. If they can drift, they stop being
+      # evidence and become decoration.
+      - name: Fail if the committed examples have drifted
+        run: |
+          # `git status --porcelain`, not `git diff`. The regeneration script
+          # deletes and recreates examples/, so a template change that ADDS a
+          # file leaves it UNTRACKED — and `git diff` does not report untracked
+          # files. It would pass while the examples were missing new output.
+          if [ -n "$(git status --porcelain -- examples/)" ]; then
+            echo "::error::examples/ is out of date with the template."
+            echo "Run ./scripts/regenerate-examples.sh and commit the result."
+            echo
+            git status --porcelain -- examples/
+            echo
+            # Stage first so additions and deletions both appear in the diff.
+            git add -A examples/
+            git --no-pager diff --cached --stat -- examples/
+            echo
+            git --no-pager diff --cached -- examples/
+            exit 1
+          fi
+          echo "examples/ matches the template."
+
+  generation-matrix:
+    name: Generation matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Copier, zizmor and PyYAML
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check \
+            copier==9.17.1 zizmor==1.30.1 pyyaml
+
+      # Asserts on what must be ABSENT as well as present: a gate that stops
+      # working emits extra files and nothing complains.
+      - name: Every answer combination generates and asserts clean
+        run: python3 tests/generation-matrix.py
+
+  repoint-proof:
+    name: Repoint proof
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Copier resolves refs from git history; the test also tags HEAD
+          # ephemerally, which needs real history rather than a shallow clone.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Copier
+        run: python3 -m pip install --quiet --disable-pip-version-check copier==9.17.1
+
+      # Guards the split-later plan. A wider diff means repointing has become a
+      # migration; a NARROWER one means it silently did not apply.
+      - name: Repointing changes only the workflow-source files
+        run: ./tests/repoint-proof.sh
+
+  behavior:
+    name: Validators and update roundtrip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Both tests tag and clone; a shallow checkout has no history to work with.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Copier and PyYAML
+        run: python3 -m pip install --quiet --disable-pip-version-check copier==9.17.1 pyyaml
+
+      # A validator that stops refusing does not error — it just stops being a
+      # control, while generation keeps working and the output still looks right.
+      - name: Generation refuses invalid answers
+        run: python3 tests/validators.py
+
+      # `copier update` is the reason this project uses Copier at all. This
+      # exercises a real template delta, and asserts local work survives it.
+      - name: Update applies a template change without losing local work
+        run: ./tests/update-roundtrip.sh
+
+  example-builds:
+    name: Example builds and tests
+    # The image generated repositories default to (dotnet_runner in copier.yml),
+    # so this job proves coverage on what they actually run.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: examples/dotnet-minimal/global.json
+
+      - name: Install dotnet-coverage
+        run: dotnet tool install dotnet-coverage --version 18.10.0 --tool-path .tools
+
+      - name: Build and test the generated example
+        working-directory: examples/dotnet-minimal
+        env:
+          DOTNET_COVERAGE_TELEMETRY_OPTOUT: "1"
+          DOTNET_COVERAGE_NOLOGO: "1"
+        run: |
+          dotnet build --configuration Release
+          COV="$GITHUB_WORKSPACE/.tools/dotnet-coverage"
+          "$COV" collect --output coverage.coverage "dotnet test --no-build --configuration Release"
+          "$COV" merge --output coverage.cobertura.xml --output-format cobertura coverage.coverage
+
+      # The only runner here where a POPULATED report can be proven — on Apple
+      # Silicon the profiler does not attach and the report is empty, which
+      # Cobertura scores as 100%. Assert the class count, not the rate.
+      - name: Assert coverage was collected
+        working-directory: examples/dotnet-minimal
+        run: |
+          test -f coverage.cobertura.xml || { echo "::error::no coverage report produced"; exit 1; }
+          python3 - <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse("coverage.cobertura.xml").getroot()
+          classes = root.findall(".//class")
+          print(f"Classes instrumented: {len(classes)}")
+          if not classes:
+              sys.exit("Coverage report is empty — the profiler did not attach. "
+                       "Cobertura scores an empty report as 100%, so this must never pass unchecked.")
+          print(f"line-rate={root.get('line-rate')} branch-rate={root.get('branch-rate')}")
+          PY
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install PyYAML
+        run: python3 -m pip install --quiet --disable-pip-version-check pyyaml
+
+      # Runs the "Generate SBOM" step from _dotnet-cd.yml, extracted by name, on a
+      # copy of the example given a real dependency: the dependency must be
+      # listed and the test project's xunit must not.
+      - name: The SBOM step writes what it claims (SDK projects)
+        run: python3 tests/sbom_step.py dotnet examples/dotnet-minimal
+
+  # Separate runner: the non-SDK example needs MSBuild and VSTest, which exist
+  # only on Windows.
+  example-builds-legacy:
+    name: Legacy example builds and tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up MSBuild
+        id: msbuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Set up NuGet
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+
+      # `nuget restore`, not `dotnet restore`: packages.config is invisible to
+      # the .NET CLI, which is the whole point of this example.
+      - name: Restore
+        working-directory: examples/dotnet-legacy
+        run: nuget restore
+
+      # Absolute path under pwsh: setup-msbuild's PATH entry is invisible to Git
+      # bash (microsoft/setup-msbuild#48). Mirrors _dotnet-ci.yml deliberately —
+      # if the two diverge this job stops proving anything.
+      - name: Build
+        working-directory: examples/dotnet-legacy
+        shell: pwsh
+        env:
+          MSBUILD_PATH: ${{ steps.msbuild.outputs.msbuildPath }}
+        run: |
+          $msbuild = Join-Path $env:MSBUILD_PATH 'MSBuild.exe'
+          if (-not (Test-Path $msbuild)) { throw "MSBuild.exe not found at $env:MSBUILD_PATH" }
+
+          & $msbuild -t:Rebuild -p:Configuration=Release -v:minimal -nologo
+
+      # The only place the collector meets vstest.console.exe on a real runner.
+      - name: Install dotnet-coverage
+        run: dotnet tool install dotnet-coverage --version 18.10.0 --tool-path .tools
+
+      - name: Test
+        working-directory: examples/dotnet-legacy
+        shell: pwsh
+        env:
+          DOTNET_COVERAGE_TELEMETRY_OPTOUT: "1"
+          DOTNET_COVERAGE_NOLOGO: "1"
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vstest = & $vswhere -latest -products * -find '**\vstest.console.exe' |
+            Select-Object -First 1
+          if (-not $vstest) { throw "vstest.console.exe not found via vswhere" }
+
+          $assemblies = Get-ChildItem -Recurse -Path . -Filter *.Tests.dll |
+            Where-Object { $_.FullName -match '\\bin\\Release\\' } |
+            Select-Object -ExpandProperty FullName
+          if (-not $assemblies) { throw "No test assemblies found under bin\Release" }
+
+          # The tool was installed at the repository root; this step runs one
+          # directory down, so reach back up rather than assuming either location.
+          $coverage = Join-Path $env:GITHUB_WORKSPACE '.tools' 'dotnet-coverage.exe'
+
+          # Separate arguments, never one joined string. dotnet-coverage splits its
+          # command argument on whitespace without honouring quotes, so a quoted
+          # path under "Program Files" is torn apart and it tries to start
+          # `"C:\Program`. See the same note in _dotnet-ci.yml.
+          $vstestArgs = @($assemblies) + @(
+            "/Logger:trx;LogFileName=vstest.trx",
+            "/ResultsDirectory:TestResults"
+          )
+
+          & $coverage collect --output coverage.coverage $vstest @vstestArgs
+          $runExit = $LASTEXITCODE
+
+          & $coverage merge --output coverage.cobertura.xml --output-format cobertura coverage.coverage
+
+          [xml]$results = Get-Content (Join-Path 'TestResults' 'vstest.trx')
+          $counters = $results.TestRun.ResultSummary.Counters
+          $total = [int]$counters.total
+          $failed = [int]$counters.failed
+          Write-Host "Tests executed: $total, failed: $failed"
+          if ($total -eq 0) { throw "VSTest discovered 0 tests — the example built but verified nothing" }
+          if ($failed -gt 0) { throw "$failed test(s) failed." }
+          if ($runExit -ne 0) { exit $runExit }
+
+      # An empty report is line-rate="1", so assert the class count.
+      - name: Assert coverage was collected
+        shell: pwsh
+        run: |
+          $report = 'examples/dotnet-legacy/coverage.cobertura.xml'
+          if (-not (Test-Path $report)) { throw "No coverage report was produced at $report" }
+
+          [xml]$cov = Get-Content $report
+          $classes = $cov.SelectNodes('//class').Count
+          Write-Host "Classes instrumented: $classes"
+          if ($classes -eq 0) {
+            throw "Coverage report is empty — the profiler did not attach. Cobertura reports this as 100%, so it must never pass unchecked."
+          }
+
+  # Verifies the REUSABLE WORKFLOW, not the template: the template cannot produce
+  # a mixed solution at all. See tests/fixtures/mixed/README.md. This is the third
+  # copy of the VSTest invocation — if a fourth appears, extract it.
+  # Slice b's Windows half. Everything about `nuget pack` that cannot be checked
+  # on Linux: whether the generated manifest is accepted, whether its $-tokens
+  # resolve, and whether -Version beats the assembly version.
+  legacy-packaging:
+    name: Legacy repository packs
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Copier resolves --vcs-ref against real history.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Copier
+        run: python -m pip install --quiet --disable-pip-version-check copier==9.17.1
+
+      # Every committed example is `packaging: none`, so the packable shape exists
+      # nowhere in the tree. Generated here rather than added as a third example:
+      # one job needs it, and a committed copy would have to be regenerated on
+      # every template change for no additional coverage.
+      - name: Generate a legacy repository that publishes
+        shell: pwsh
+        env:
+          PROBE: ${{ runner.temp }}\legacy-pkg
+        run: |
+          copier copy --quiet --defaults --vcs-ref HEAD `
+            --data project_name=pkg-probe `
+            --data project_description="Legacy packaging probe" `
+            --data owning_team=@your-org/platform `
+            --data dotnet_flavor=netframework-legacy `
+            --data dotnet_toolchain=msbuild `
+            --data packaging=nuget `
+            --data-file profiles/example.yml `
+            "$PWD" $env:PROBE
+
+          if (-not (Test-Path "$env:PROBE\src\PkgProbe\PkgProbe.nuspec")) {
+            throw "generation produced no .nuspec"
+          }
+
+      - name: Set up MSBuild
+        id: msbuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Set up NuGet
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+
+      - name: Restore
+        working-directory: ${{ runner.temp }}\legacy-pkg
+        run: nuget restore
+
+      # Release, because `nuget pack` reads the compiled assembly and packing Debug
+      # output ships a Debug build with no warning.
+      - name: Build
+        working-directory: ${{ runner.temp }}\legacy-pkg
+        shell: pwsh
+        env:
+          MSBUILD_PATH: ${{ steps.msbuild.outputs.msbuildPath }}
+        run: |
+          $msbuild = Join-Path $env:MSBUILD_PATH 'MSBuild.exe'
+          if (-not (Test-Path $msbuild)) { throw "MSBuild.exe not found at $env:MSBUILD_PATH" }
+
+          & $msbuild -t:Rebuild -p:Configuration=Release -v:minimal -nologo
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed with exit code $LASTEXITCODE" }
+
+      # Mirrors the Pack step in _dotnet-cd.yml deliberately — if the two diverge
+      # this job stops proving anything. A prerelease version is used because it is
+      # distinguishable from the assembly's 1.0.0.0 and exercises the semver
+      # suffix, which a plain 2.3.4 would not.
+      - name: Pack
+        working-directory: ${{ runner.temp }}\legacy-pkg
+        shell: pwsh
+        env:
+          VERSION: 2.3.4-rc.1
+          REPO_URL: https://github.com/your-org/pkg-probe
+        run: |
+          $packable = Get-ChildItem -Path . -Recurse -Filter *.csproj |
+            Where-Object { Test-Path ([IO.Path]::ChangeExtension($_.FullName, '.nuspec')) }
+
+          if ($packable.Count -ne 1) {
+            throw "expected exactly one packable project, found $($packable.Count): $($packable.Name -join ', ')"
+          }
+
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+
+          & nuget pack $packable.FullName `
+            -Version $env:VERSION `
+            -OutputDirectory artifacts `
+            -Properties "Configuration=Release;repositoryUrl=$env:REPO_URL"
+          if ($LASTEXITCODE -ne 0) { throw "nuget pack failed" }
+
+      # The assertions that justify a Windows runner. A .nupkg being produced
+      # proves nothing on its own: an unresolved token packs perfectly happily and
+      # ships a package whose id is the literal string "$id$".
+      - name: Assert the package
+        working-directory: ${{ runner.temp }}\legacy-pkg
+        shell: pwsh
+        env:
+          VERSION: 2.3.4-rc.1
+          REPO_URL: https://github.com/your-org/pkg-probe
+        run: |
+          $pkgs = @(Get-ChildItem artifacts/*.nupkg)
+          if ($pkgs.Count -ne 1) {
+            throw "expected exactly one .nupkg, found $($pkgs.Count): $($pkgs.Name -join ', ')"
+          }
+          $pkg = $pkgs[0]
+          Write-Output "packed: $($pkg.Name)"
+
+          # -Version must beat $version$, which resolves from AssemblyVersion.
+          # Losing that race would publish 1.0.0.0 permanently and silently.
+          $expected = "PkgProbe.$($env:VERSION).nupkg"
+          if ($pkg.Name -ne $expected) {
+            throw "expected $expected, got $($pkg.Name) — -Version did not override the manifest"
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($pkg.FullName)
+          try {
+            $entry = $zip.Entries | Where-Object { $_.FullName -like '*.nuspec' } | Select-Object -First 1
+            if (-not $entry) { throw "no .nuspec inside the package" }
+            $reader = New-Object System.IO.StreamReader($entry.Open())
+            $text = $reader.ReadToEnd()
+            $reader.Dispose()
+          } finally {
+            $zip.Dispose()
+          }
+
+          # The load-bearing check. Token replacement happens only when the .csproj
+          # is packed; pack the .nuspec instead and every $token$ ships verbatim.
+          if ($text -match '\$[a-zA-Z]+\$') {
+            throw "unresolved token in the packed manifest: $($Matches[0])"
+          }
+
+          $meta = ([xml]$text).package.metadata
+          $checks = @{
+            id          = 'PkgProbe'
+            version     = $env:VERSION
+            title       = 'PkgProbe'
+            authors     = 'your-org'
+            description = 'Legacy packaging probe'
+          }
+          foreach ($k in $checks.Keys) {
+            if ($meta.$k -ne $checks[$k]) {
+              throw "manifest <$k> is '$($meta.$k)', expected '$($checks[$k])'"
+            }
+          }
+
+          # GitHub Packages associates a package with a repository through this,
+          # and its owner must match the namespace pushed to.
+          if ($meta.repository.url -ne $env:REPO_URL) {
+            throw "manifest <repository url> is '$($meta.repository.url)', expected '$env:REPO_URL'"
+          }
+
+          Write-Output "manifest resolved: id=$($meta.id) version=$($meta.version) authors=$($meta.authors)"
+
+      # The publish step's argument construction, run in bash on Windows — the
+      # exact combination that broke. `dotnet nuget push` expands a wildcard on
+      # Linux and takes it LITERALLY on Windows, so a quoted glob published fine
+      # from ubuntu for months and then failed on the first Framework release
+      # with "File does not exist (./artifacts/*.nupkg)" — after the package had
+      # already been built and attested.
+      #
+      # Nothing is pushed here; there is no registry in this job. The assertion
+      # is only that the glob resolves to a real file before NuGet ever sees it,
+      # which is the half that was platform-dependent. Uses the workflow default
+      # shell deliberately: same bash, same flags as _dotnet-cd.yml.
+      - name: Assert the publish glob resolves on Windows
+        working-directory: ${{ runner.temp }}\legacy-pkg
+        run: |
+          shopt -s nullglob
+          packages=(./artifacts/*.nupkg)
+          if [ ${#packages[@]} -ne 1 ]; then
+            echo "::error title=Publish glob broken::Resolved ${#packages[@]} files, expected 1. _dotnet-cd.yml would push nothing."
+            exit 1
+          fi
+          if [ ! -f "${packages[0]}" ]; then
+            echo "::error title=Publish glob broken::Resolved to a non-file: ${packages[0]}"
+            exit 1
+          fi
+          echo "publish would push: ${packages[0]}"
+
+      # The "Generate SBOM" step from _dotnet-cd.yml, run on the package packed
+      # above, in the job's own Git Bash. On this path CycloneDX cannot tell a
+      # test project apart, so the step scans only the projects that pack. The
+      # test proves NUnit stays out and a real dependency gets in.
+      - name: The SBOM step writes what it claims (non-SDK projects)
+        shell: pwsh
+        run: python tests/sbom_step.py msbuild "$env:RUNNER_TEMP\legacy-pkg"
+
+
+  mixed-coverage:
+    name: Mixed-shape coverage
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up MSBuild
+        id: msbuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Set up NuGet
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+
+      - name: Install dotnet-coverage
+        run: dotnet tool install dotnet-coverage --version 18.10.0 --tool-path .tools
+
+      - name: Restore
+        working-directory: tests/fixtures/mixed
+        run: nuget restore Mixed.sln
+
+      - name: Build
+        working-directory: tests/fixtures/mixed
+        shell: pwsh
+        env:
+          MSBUILD_PATH: ${{ steps.msbuild.outputs.msbuildPath }}
+        run: |
+          $msbuild = Join-Path $env:MSBUILD_PATH 'MSBuild.exe'
+          if (-not (Test-Path $msbuild)) { throw "MSBuild.exe not found at $env:MSBUILD_PATH" }
+
+          & $msbuild -t:Rebuild -p:Configuration=Release -v:minimal -nologo
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed" }
+
+      - name: Test with coverage, grouped by runtime
+        working-directory: tests/fixtures/mixed
+        shell: pwsh
+        env:
+          DOTNET_COVERAGE_TELEMETRY_OPTOUT: "1"
+          DOTNET_COVERAGE_NOLOGO: "1"
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vstest = & $vswhere -latest -products * -find '**\vstest.console.exe' | Select-Object -First 1
+          if (-not $vstest) { throw "vstest.console.exe not found via vswhere" }
+
+          $assemblies = Get-ChildItem -Recurse -Path . -Filter *.Tests.dll |
+            Where-Object { $_.FullName -match '\\bin\\Release\\' } |
+            Select-Object -ExpandProperty FullName
+          if ($assemblies.Count -lt 3) {
+            throw "Expected 3 test assemblies (one per project shape), found $($assemblies.Count). The fixture did not fully build."
+          }
+
+          # A single vstest invocation takes one /Framework for the whole run, so
+          # net48 and net10.0 assemblies must not share one. Grouping on the
+          # presence of a sibling .runtimeconfig.json separates the two runtimes
+          # without loading any assembly.
+          $groups = [ordered]@{}
+          foreach ($asm in $assemblies) {
+            $key = if (Test-Path ([IO.Path]::ChangeExtension($asm, '.runtimeconfig.json'))) { 'modern' } else { 'netfx' }
+            if (-not $groups.Contains($key)) { $groups[$key] = @() }
+            $groups[$key] += $asm
+          }
+          Write-Host "Runtime groups: $(($groups.Keys | ForEach-Object { "$_=$($groups[$_].Count)" }) -join ', ')"
+          if ($groups.Keys.Count -lt 2) {
+            throw "Expected both a netfx and a modern group; the fixture is not exercising the mixed case."
+          }
+
+          $coverage = Join-Path $env:GITHUB_WORKSPACE '.tools' 'dotnet-coverage.exe'
+          $reports = @()
+          $totalTests = 0
+          $failedTests = 0
+
+          foreach ($key in $groups.Keys) {
+            $report = "coverage.$key.cobertura.xml"
+            $trxName = "vstest.$key.trx"
+            # Separate arguments, never one joined string — dotnet-coverage splits
+            # on whitespace without honouring quotes. See _dotnet-ci.yml.
+            $vstestArgs = @($groups[$key]) + @(
+              "/Logger:trx;LogFileName=$trxName",
+              "/ResultsDirectory:TestResults"
+            )
+
+            & $coverage collect --output $report --output-format cobertura $vstest @vstestArgs
+            $reports += $report
+
+            $trx = Join-Path 'TestResults' $trxName
+            if (-not (Test-Path $trx)) { throw "No .trx for the '$key' group" }
+            [xml]$results = Get-Content $trx
+            $totalTests += [int]$results.TestRun.ResultSummary.Counters.total
+            $failedTests += [int]$results.TestRun.ResultSummary.Counters.failed
+          }
+
+          Write-Host "Tests executed: $totalTests, failed: $failedTests"
+          if ($totalTests -ne 3) { throw "Expected exactly 3 tests (one per shape), got $totalTests" }
+          if ($failedTests -gt 0) { throw "$failedTests test(s) failed." }
+
+          & $coverage merge --output coverage.cobertura.xml --output-format cobertura @reports
+          if ($LASTEXITCODE -ne 0) { throw "dotnet-coverage merge failed" }
+
+      # The whole point of the fixture. D18 chose dotnet-coverage because it spans
+      # every project shape; this is the only place that claim is tested.
+      - name: Assert every project shape is represented
+        working-directory: tests/fixtures/mixed
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'coverage.cobertura.xml')) { throw "merge produced no report" }
+          [xml]$cov = Get-Content 'coverage.cobertura.xml'
+
+          $classes = $cov.SelectNodes('//class')
+          if ($classes.Count -eq 0) {
+            throw "Merged report is empty. Cobertura scores an empty report as 100%, so this must never pass unchecked."
+          }
+
+          $blob = (@($cov.SelectNodes('//package') | ForEach-Object { $_.name }) +
+                   @($classes | ForEach-Object { "$($_.name) $($_.filename)" })) -join ' '
+
+          foreach ($shape in 'Modern', 'FxSdk', 'Legacy') {
+            if ($blob -notmatch [regex]::Escape($shape)) {
+              throw "No coverage recorded for '$shape'. One collector is supposed to span all three project shapes; it did not."
+            }
+            Write-Host "  $shape : present"
+          }
+
+          # Each Calc has an uncovered Subtract method, so a rate of exactly 1
+          # would mean the collector reported without measuring.
+          $lineRate = [double]$cov.coverage.'line-rate'
+          Write-Host "line-rate: $lineRate over $($classes.Count) classes"
+          if ($lineRate -ge 1.0) {
+            throw "line-rate is $lineRate, but the fixture contains deliberately uncovered code. The report is not measuring."
+          }
+          if ($lineRate -le 0.0) {
+            throw "line-rate is $lineRate — nothing was attributed to any source line."
+          }
+
+
+  # The only place a build runs against an ADOPTED repository. Every other adopt
+  # assertion is about which files appear and what they say; this one compiles
+  # and tests real code that existed before the template arrived.
+  adopt-builds:
+    name: Adopted repository builds (${{ matrix.variant }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The repository brought its own Directory.Build.props. Adoption must
+          # leave it alone, and the build must be indistinguishable from before.
+          - variant: keeps-its-own-props
+            drop-props: 'false'
+          # It brought none, so the template's lenient file lands and governs the
+          # build. This is the variant that actually exercises adopt mode's
+          # Directory.Build.props: it would fail if that file pinned one
+          # TargetFramework over three different targets, or turned the fixture's
+          # existing warnings into errors.
+          - variant: inherits-template-props
+            drop-props: 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Copier resolves --vcs-ref against real history.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Copier
+        run: python -m pip install --quiet --disable-pip-version-check copier==9.17.1
+
+      - name: Set up MSBuild
+        id: msbuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Set up NuGet
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+
+      # tests/fixtures/mixed is already a repository that exists: three project
+      # shapes, its own solution, README, .gitignore and Directory.Build.props.
+      # It is the closest thing here to a real adoption target, and the
+      # mixed-coverage job proves it builds BEFORE the paved road touches it,
+      # which is what makes a failure in this job attributable to adoption.
+      - name: Seed an existing repository from the mixed fixture
+        shell: pwsh
+        env:
+          ADOPTED: ${{ runner.temp }}/adopted
+          DROP_PROPS: ${{ matrix.drop-props }}
+        run: |
+          Copy-Item -Recurse -Force tests/fixtures/mixed $env:ADOPTED
+          if ($env:DROP_PROPS -eq 'true') {
+            Remove-Item (Join-Path $env:ADOPTED 'Directory.Build.props')
+          }
+          Add-Content -Path (Join-Path $env:ADOPTED 'README.md') -Value 'SENTINEL-THEIR-README'
+
+      - name: Adopt the paved road
+        shell: pwsh
+        env:
+          ADOPTED: ${{ runner.temp }}/adopted
+        run: |
+          copier copy --overwrite --quiet --defaults --vcs-ref HEAD `
+            --data project_name=mixed-adopt `
+            --data project_description="Adopted mixed repository" `
+            --data owning_team=@your-org/platform `
+            --data dotnet_flavor=netframework-legacy `
+            --data dotnet_toolchain=msbuild `
+            --data packaging=none `
+            --data scaffold_skeleton=false `
+            --data-file profiles/example.yml `
+            "$PWD" $env:ADOPTED
+
+      - name: Assert adoption disturbed nothing
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/adopted
+        env:
+          DROP_PROPS: ${{ matrix.drop-props }}
+        run: |
+          $theirs = @('Mixed.sln', 'src/Legacy/Legacy.csproj', 'src/FxSdk/FxSdk.csproj',
+                      'src/Modern/Modern.csproj', 'tests/Legacy.Tests/packages.config')
+          foreach ($p in $theirs) {
+            if (-not (Test-Path $p)) { throw "adoption removed $p" }
+          }
+          if (-not (Select-String -Path README.md -SimpleMatch 'SENTINEL-THEIR-README' -Quiet)) {
+            throw "adoption overwrote the README this repository already had"
+          }
+
+          # No skeleton beside their code, and no empty directory either.
+          $shapes = (Get-ChildItem src -Directory | Select-Object -ExpandProperty Name | Sort-Object) -join ','
+          if ($shapes -ne 'FxSdk,Legacy,Modern') { throw "src/ gained or lost a project: $shapes" }
+          if (Test-Path 'mixed-adopt.sln') { throw "adoption added a second solution" }
+          if (Test-Path 'global.json') { throw "global.json emitted for a non-SDK repository" }
+
+          # ...but the paved road itself did arrive.
+          foreach ($p in '.github/workflows/ci.yml', '.github/CODEOWNERS', '.github/pull_request_template.md', 'ADOPTION.md') {
+            if (-not (Test-Path $p)) { throw "the paved road did not deliver $p" }
+          }
+
+          $props = Get-Content 'Directory.Build.props' -Raw
+          if ($env:DROP_PROPS -eq 'true') {
+            # The template's file. Comments are stripped first: the lenient variant
+            # EXPLAINS in prose why these are absent, so a raw match would fail on
+            # the file that is doing the right thing.
+            $live = [regex]::Replace($props, '(?s)<!--.*?-->', '')
+            $forbidden = @('<TargetFramework>', 'EnableNETAnalyzers',
+                           '<TreatWarningsAsErrors>true</TreatWarningsAsErrors>')
+            foreach ($bad in $forbidden) {
+              if ($live -match [regex]::Escape($bad)) {
+                throw "adopt mode's Directory.Build.props sets $bad over an existing codebase"
+              }
+            }
+          }
+          elseif ($props -notmatch 'that is the point of this fixture') {
+            throw "adoption overwrote the Directory.Build.props this repository already had"
+          }
+
+      - name: Restore
+        working-directory: ${{ runner.temp }}/adopted
+        run: nuget restore Mixed.sln
+
+      - name: Build
+        working-directory: ${{ runner.temp }}/adopted
+        shell: pwsh
+        env:
+          MSBUILD_PATH: ${{ steps.msbuild.outputs.msbuildPath }}
+        run: |
+          $msbuild = Join-Path $env:MSBUILD_PATH 'MSBuild.exe'
+          if (-not (Test-Path $msbuild)) { throw "MSBuild.exe not found at $env:MSBUILD_PATH" }
+
+          & $msbuild -t:Rebuild -p:Configuration=Release -v:minimal -nologo
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed on the adopted repository" }
+
+      # A green build is not enough. The pipeline discovers tests by globbing
+      # *.Tests.dll, which adopt mode documents as a convention rather than
+      # enforcing, so this is where that convention is actually exercised.
+      - name: Test
+        working-directory: ${{ runner.temp }}/adopted
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vstest = & $vswhere -latest -products * -find '**\vstest.console.exe' | Select-Object -First 1
+          if (-not $vstest) { throw "vstest.console.exe not found via vswhere" }
+
+          $assemblies = Get-ChildItem -Recurse -Path . -Filter *.Tests.dll |
+            Where-Object { $_.FullName -match '\\bin\\Release\\' } |
+            Select-Object -ExpandProperty FullName
+          if ($assemblies.Count -lt 3) {
+            throw "Expected 3 test assemblies, found $($assemblies.Count). The adopted repository did not fully build."
+          }
+
+          # One vstest run takes a single /Framework, so net48 and net10.0
+          # assemblies must not share one. A sibling .runtimeconfig.json separates
+          # them without loading anything. Same split as mixed-coverage.
+          $groups = [ordered]@{}
+          foreach ($asm in $assemblies) {
+            $key = if (Test-Path ([IO.Path]::ChangeExtension($asm, '.runtimeconfig.json'))) { 'modern' } else { 'netfx' }
+            if (-not $groups.Contains($key)) { $groups[$key] = @() }
+            $groups[$key] += $asm
+          }
+
+          $totalTests = 0
+          $failedTests = 0
+          foreach ($key in $groups.Keys) {
+            $trxName = "vstest.$key.trx"
+            & $vstest @($groups[$key]) "/Logger:trx;LogFileName=$trxName" /ResultsDirectory:TestResults
+            $trx = Join-Path 'TestResults' $trxName
+            if (-not (Test-Path $trx)) { throw "No .trx for the '$key' group" }
+            [xml]$results = Get-Content $trx
+            $totalTests += [int]$results.TestRun.ResultSummary.Counters.total
+            $failedTests += [int]$results.TestRun.ResultSummary.Counters.failed
+          }
+
+          Write-Host "Tests executed: $totalTests, failed: $failedTests"
+          if ($totalTests -ne 3) { throw "Expected exactly 3 tests (one per shape), got $totalTests" }
+          if ($failedTests -gt 0) { throw "$failedTests test(s) failed on the adopted repository" }
+
+  windows-scripts:
+    name: Windows scripts
+    runs-on: windows-latest
+    # pwsh, overriding the workflow's bash default: on Windows that default is
+    # Git Bash, which is not the shell these launchers are documented for.
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # bump-profile resolves a real tag on this instance through `gh`, which
+      # reads GH_ENTERPRISE_TOKEN for any host other than github.com.
+      GH_TOKEN: ${{ github.token }}
+      GH_ENTERPRISE_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      # The .ps1 launchers run `py -3`, which picks the newest Python the launcher
+      # knows about. That may be the image's own rather than setup-python's, so
+      # PyYAML goes into whichever one it picks, and the log says which.
+      - name: Install Copier and PyYAML
+        run: |
+          python -m pip install --quiet --disable-pip-version-check copier==9.17.1
+          py -3 -m pip install --quiet --disable-pip-version-check pyyaml
+          py -3 -c "import sys, yaml; print('py -3 is', sys.executable, sys.version.split()[0])"
+          if ($LASTEXITCODE -ne 0) { throw 'py -3 cannot import yaml' }
+
+      - name: Lint the PowerShell
+        run: |
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+          $findings = foreach ($f in Get-ChildItem scripts/*.ps1, tests/*.ps1) {
+            Invoke-ScriptAnalyzer -Path $f.FullName -Severity Warning, Error
+          }
+          $findings | ForEach-Object { "::error file=$($_.ScriptPath),line=$($_.Line)::$($_.RuleName): $($_.Message)" }
+          if ($findings) { exit 1 }
+
+      - name: The launchers work on Windows
+        run: ./tests/windows-launchers.ps1
+
+      # Renders the template with every Windows-facing section on: the committed
+      # examples leave the restore section off, so nothing else ever checks it.
+      - name: Every PowerShell block in the READMEs parses
+        run: ./tests/doc_blocks.ps1

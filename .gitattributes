@@ -1,0 +1,20 @@
+# LF in the repository AND in the working tree, on every platform.
+#
+# `eol=lf` is doing real work here, beyond the usual `text=auto`. Two reasons:
+#
+#   1. examples/ is generated output. Copier writes LF regardless of platform, so
+#      on a machine with core.autocrlf=true (the Git for Windows default) git wants
+#      CRLF in the working tree while the regeneration script produces LF. The
+#      content is identical and `git diff` agrees — but `git status --porcelain`
+#      reports every file as modified, and the drift check in template-ci.yml gates
+#      on exactly that. Without eol=lf the examples check can never pass on Windows.
+#
+#   2. A CRLF .sh script fails on ubuntu-latest with
+#      `bad interpreter: /usr/bin/env bash^M`, so any Windows contributor who
+#      re-commits one breaks CI.
+* text=auto eol=lf
+
+*.png   binary
+*.ico   binary
+*.jpg   binary
+*.gif   binary

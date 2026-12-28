@@ -1,0 +1,77 @@
+# Reusable workflow, consumed by generated repositories. Tier 3: the category,
+# the tool pins and what counts as an open finding belong here, not in the
+# generated caller.
+#
+# Called by repositories with `semgrep_sca_mode` ci-platform or managed — a
+# DIFFERENT answer from the one gating _semgrep-to-ghas.yml. The two are
+# independent: a repository can run SAST in the pipeline while Supply Chain is
+# scanned by the platform, and folding this into that workflow would tie it to
+# the wrong answer and skip it with nothing reporting that. It reads Semgrep's
+# API, so it does not care which scanner produced the findings.
+#
+# WHY THIS EXISTS WHEN THE PIPELINE ALREADY SCANS. The supply-chain job blocks a
+# pull request only on what that pull request INTRODUCES. A CVE disclosed later
+# against a dependency that merged clean is never introduced by anything, so it
+# blocks nothing and its only home is the Semgrep console. This gives that
+# backlog a home where these repositories are already triaged.
+#
+# NOT part of CI. It runs on a schedule against the default branch and reports
+# nothing on a pull request, so it can never block a merge.
+name: Reusable Semgrep Supply Chain to code scanning
+
+on:
+  workflow_call:
+    inputs:
+      deployment-slug:
+        description: Semgrep deployment slug.
+        required: true
+        type: string
+    secrets:
+      SEMGREP_API_TOKEN:
+        description: Semgrep token with Web API scope.
+        required: true
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish supply chain findings
+    # Deliberately not a caller input: this calls an HTTP API and writes SARIF.
+    # Nothing about it follows the build onto a Windows runner.
+    runs-on: ubuntu-latest
+    permissions:
+      # A called job's permissions are its EFFECTIVE set, not a ceiling (D21) —
+      # so these are declared here AND by the caller, and the caller granting
+      # more does not widen them.
+      #
+      # Note what is NOT here: this job does no dependency resolution, so unlike
+      # the supply-chain SCAN it never executes package build scripts. That is
+      # why `security-events: write` is safe here and would not be there.
+      contents: read # download the action from FlyS3c/workflows
+      security-events: write # upload SARIF to code scanning
+      actions: read # upload-sarif reads the workflow run; required in a PRIVATE repository
+    steps:
+      - name: Fetch, convert and upload
+        # v0.2.0 is the first release declaring `issue-type` and `category`.
+        # Pinning anything earlier would NOT fail: GitHub ignores unknown inputs
+        # on a composite action, so an older pin would quietly publish Code
+        # findings a second time under the SAST category.
+        #
+        # Resolved with `repos/.../commits/v0.2.0`, not `git/ref/tags` — the tag
+        # is annotated, so the tag endpoint returns the tag object
+        # (ed7808e8…) rather than the commit.
+        uses: FlyS3c/workflows/semgrep-to-ghas@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        with:
+          deployment-slug: ${{ inputs.deployment-slug }}
+          semgrep-api-token: ${{ secrets.SEMGREP_API_TOKEN }}
+          # The API's own default is `sast`, so this must be sent. Omitting it is
+          # why Supply Chain findings never reached GitHub at all.
+          issue-type: sca
+          # MUST differ from the SAST import's category. Code scanning closes any
+          # alert absent from a later upload of the SAME category, so sharing one
+          # would make each product close the other's alerts on every run.
+          category: semgrep-supply-chain
+          # The default branch, not github.ref: a workflow_dispatch from a topic
+          # branch would otherwise pull findings for a ref Semgrep never scanned
+          # and close every alert on main.
+          ref: refs/heads/${{ github.event.repository.default_branch }}

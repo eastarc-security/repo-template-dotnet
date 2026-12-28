@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Non-SDK ("legacy") project file.
+
+  Everything here is explicit, because that is what this format is: source files
+  are listed one by one, assembly references carry a HintPath into packages\,
+  and the target framework is spelled <TargetFrameworkVersion>v4.8</> rather
+  than <TargetFramework>net48</>. Adding a file means adding a <Compile Include>
+  line — the SDK's wildcard globbing does not exist here.
+
+  This project can only be built by MSBuild.exe on Windows. `dotnet build` does
+  not understand it, which is why dotnet_toolchain is forced to msbuild.
+-->
+<Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <!--
+    This import is load-bearing. Microsoft.Common.props is what imports
+    Directory.Build.props, so without it every paved-road setting at the
+    repository root silently stops applying to this project — no error, no
+    warning, just a project that quietly opted out of the defaults.
+  -->
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{4F1B2C3D-0001-4A5B-9C6D-7E8F90A1B2C3}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+    <RootNamespace>DotnetLegacy</RootNamespace>
+    <AssemblyName>DotnetLegacy</AssemblyName>
+    <!-- Non-SDK spelling. <TargetFramework>net48</TargetFramework> is
+         not understood by this project format and would be ignored silently. -->
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+  </ItemGroup>
+
+  <!-- Every source file, listed explicitly. There is no globbing in this format. -->
+  <ItemGroup>
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="ServiceInfo.cs" />
+  </ItemGroup>
+
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+
+</Project>

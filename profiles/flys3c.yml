@@ -1,0 +1,50 @@
+# FlyS3c — account-wide answers. Per-repository choices are asked in the wizard and
+# never belong here. See "The tier model" in README.md.
+#
+#   copier copy   --data-file profiles/flys3c.yml <template> <destination>
+#   copier update --defaults --data-file profiles/flys3c.yml
+#
+# --defaults is required on update: without it copier re-prompts, finds no
+# terminal, and leaves an empty diff that reads as "already up to date".
+
+workflow_repo: FlyS3c/repo-template-dotnet
+
+# A SHA, not the tag — a tag can be repointed, silently changing what every
+# consuming repository executes. Set with:
+#   ./scripts/bump-profile.sh profiles/flys3c.yml workflows/vX.Y.Z
+workflow_ref: "0000000000000000000000000000000000000000"
+allow_mutable_workflow_ref: false
+workflow_version: workflows/v1.0.0
+
+ci_oidc: false
+
+# No internal package feed on a personal account.
+consume_org_packages: false
+nuget_lockfiles: false
+internal_package_prefixes: []
+package_registry_host: nuget.pkg.github.com
+
+# Signed provenance and SBOM attestations. Free for public repositories; on a
+# private repository of a personal account GitHub cannot record attestations,
+# and the release then publishes unsigned instead of failing.
+provenance_attestation: true
+sbom_attestation: true
+
+dotnet_target: net10.0
+
+dependabot_enabled: true
+precommit_enabled: true
+secret_scanner: gitleaks
+
+# Semgrep AppSec Platform in CI — the same mode as existing FlyS3c repositories
+# (`semgrep ci` with SEMGREP_APP_TOKEN). A personal account has no organization
+# secrets, so each generated repository needs its own SEMGREP_APP_TOKEN secret:
+#   gh secret set SEMGREP_APP_TOKEN --repo FlyS3c/<repo>
+# Switch to ci-community for a repository with no Semgrep account.
+semgrep_mode: ci-platform
+
+# Semgrep Supply Chain off: Dependabot covers dependency updates.
+semgrep_sca_mode: none
+
+# Only used with semgrep_mode: managed.
+semgrep_deployment_slug: ""

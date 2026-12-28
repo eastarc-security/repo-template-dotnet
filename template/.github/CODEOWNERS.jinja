@@ -1,0 +1,55 @@
+# Code owners for {{ project_name }}.
+#
+# CODEOWNERS is a STEERING file until an organization ruleset requires review
+# from code owners on the default branch. Without that ruleset it adds reviewers
+# to pull requests but blocks nothing — see the post-generation checklist in
+# README.md. This is the difference between a suggestion and a control.
+#
+# Paths are matched last-match-wins, so ordering matters: the most specific rule
+# must come last.
+
+# Default owner for anything not matched below.
+* {{ owning_team }}
+
+# ---------------------------------------------------------------------------
+# Paved-road files — changes here need platform review
+# ---------------------------------------------------------------------------
+# These are generated and maintained centrally. A local edit either breaks this
+# repository's ability to receive updates, or removes a control.
+
+# CI callers. Inlining pipeline logic here takes the repository off the paved
+# road, and editing the pinned SHA bypasses the reviewed upgrade path.
+/.github/workflows/ {{ owning_team }}
+
+# Records what generated this repository. Hand-editing makes every future
+# `copier update` merge incorrectly.
+/.copier-answers.yml {{ owning_team }}
+
+# This file. Without self-ownership, anyone could remove the rules above.
+/.github/CODEOWNERS {{ owning_team }}
+
+{%- if dependabot_enabled %}
+
+# Dependency update policy, including the rule that stops Dependabot fighting
+# the pipeline pin.
+/.github/dependabot.yml {{ owning_team }}
+{%- endif %}
+
+# ---------------------------------------------------------------------------
+# Build configuration — applies to every project, including future ones
+# ---------------------------------------------------------------------------
+# Weakening these silently lowers the bar for all current and future code:
+# nullable reference types, warnings-as-errors, and the CA security analyzers.
+/Directory.Build.props {{ owning_team }}
+/global.json {{ owning_team }}
+
+# ---------------------------------------------------------------------------
+# Security-sensitive code
+# ---------------------------------------------------------------------------
+# Add paths here as the codebase grows — authentication, authorization,
+# cryptography, data access, and anything handling secrets or personal data.
+# These patterns are inert until such files exist, which is the intended default:
+# they start enforcing the moment someone adds a matching file.
+**/Auth/ {{ owning_team }}
+**/Security/ {{ owning_team }}
+**/*Crypto*.cs {{ owning_team }}

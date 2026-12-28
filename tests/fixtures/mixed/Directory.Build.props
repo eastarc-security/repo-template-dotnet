@@ -1,0 +1,25 @@
+<Project>
+
+  <!--
+    NO <TargetFramework> HERE, and that is the point of this fixture.
+
+    The template's Directory.Build.props pins the framework centrally, which
+    works only because a generated repository holds exactly one project shape.
+    A repository holding three cannot express its framework in one shared
+    file — each project declares its own, and the legacy one uses a different
+    property name entirely (<TargetFrameworkVersion>). That is the split
+    recorded at the end of issue #12: policy belongs in this file, per-project
+    facts do not.
+
+    What remains here is genuine policy, and it applies to all three shapes.
+  -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <!-- Lenient, matching the legacy flavor: this fixture exists to exercise
+         the coverage pipeline, not to police its own sample code. -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+</Project>

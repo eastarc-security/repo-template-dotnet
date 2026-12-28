@@ -1,0 +1,22 @@
+# Profiles are TRACKED here. They hold one organization's Tier 2 answers — names
+# and refs, never secrets — and this repository is private.
+#
+# Committing them is what keeps every generated repository pinned to the same
+# workflow SHA: an untracked profile becomes one copy per machine, and the copies
+# drift silently.
+
+# Local generations, if made inside the repo rather than alongside it
+/scratch-*/
+/app-*/
+
+# Python tooling
+.venv/
+__pycache__/
+
+# OS scratch files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Design notes and build history are kept privately.
+docs/

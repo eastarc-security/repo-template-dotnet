@@ -1,0 +1,391 @@
+# Reusable workflow, consumed by generated repositories that publish packages.
+# Tier 3, same as _dotnet-ci.yml: packaging behavior belongs here so a change
+# reaches every repository on the next tag bump.
+name: Reusable .NET CD
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: >-
+          Runner label. Hosted by default. The template never hardcodes a runner;
+          the caller passes one so a repo can be moved between runner pools
+          without changing this workflow. ubuntu-24.04 to match CI, so a
+          release is built on the image its tests ran on (see dotnet_runner in
+          copier.yml).
+        type: string
+        required: false
+        default: ubuntu-24.04
+      dotnet-flavor:
+        description: net | netframework | netframework-legacy.
+        type: string
+        required: false
+        default: net
+      dotnet-toolchain:
+        description: >-
+          dotnet | msbuild. Determines how the package is produced: `dotnet pack`
+          cannot pack a non-SDK project, which needs `nuget pack` and a .nuspec.
+        type: string
+        required: false
+        default: dotnet
+      solution-path:
+        description: >-
+          Path to the solution or project file to build, relative to the repo
+          root. Empty means build from the root, which is what every command
+          here does by default — and that discovery does not recurse, so a
+          repository whose solution sits in a subfolder must name it.
+        type: string
+        required: false
+        default: ""
+      attest-provenance:
+        description: >-
+          Attach signed SLSA build provenance to the package before publishing.
+          The permissions are granted whether or not this is true, so turning it
+          off skips the step rather than changing the job's shape.
+        type: boolean
+        required: false
+        default: true
+      attest-sbom:
+        description: >-
+          Attach a signed CycloneDX SBOM to the package before publishing: a
+          second attestation on the same file, recording what it depends on.
+          Same rule as attest-provenance: the permissions are granted either
+          way, and turning it off skips the steps.
+        type: boolean
+        required: false
+        default: true
+      package-registry-host:
+        description: >-
+          NuGet registry host for GitHub Packages. Defaults to github.com's;
+          a data-residency tenant is nuget.SUBDOMAIN.ghe.com, which is not the
+          same shape (no `pkg.` segment) and so cannot be derived from
+          github.server_url.
+        type: string
+        required: false
+        default: nuget.pkg.github.com
+      release-tag:
+        description: >-
+          The release tag, passed raw. This workflow derives the package version
+          from it and validates the result, so the caller needs no expression
+          gymnastics and the rule lives in one place.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -Eeuo pipefail {0}
+
+jobs:
+  publish:
+    name: Pack and publish
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read # check out the repository to build it
+      packages: write # publish to GitHub Packages; granted by the caller, since permissions only reduce down a chain
+      id-token: write # Sigstore signs with a short-lived cert bound to this run's OIDC identity
+      attestations: write # record the provenance and SBOM attestations against this repository
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Fail on a tag that is not semver rather than publishing something odd. A
+      # package version cannot be withdrawn once pushed, so a bad one is
+      # permanent — this is the last point where it is cheap to stop.
+      - name: Derive package version from the release tag
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          if ! printf '%s' "$version" \
+            | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+            echo "::error title=Bad release tag::'$RELEASE_TAG' does not yield a semver version. Expected something like v1.2.3 or v1.2.3-rc.1."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Publishing version $version"
+
+      # --- .NET CLI toolchain: SDK-style projects ---
+      - name: Set up .NET SDK
+        if: inputs.dotnet-toolchain == 'dotnet'
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        if: inputs.dotnet-toolchain == 'dotnet'
+        env:
+          SOLUTION_PATH: ${{ inputs.solution-path }}
+        run: |
+          # An array, so an unset path adds no argument at all. Quoted, an empty
+          # one reads as a missing file; unquoted, a path with spaces splits.
+          args=()
+          if [ -n "$SOLUTION_PATH" ]; then args+=("$SOLUTION_PATH"); fi
+          dotnet restore "${args[@]}"
+
+      # RepositoryUrl is supplied here rather than committed to the csproj: it is
+      # knowable only at run time, and GitHub Packages uses it to associate the
+      # package with a repository. Its owner must match the push URL's namespace.
+      - name: Pack
+        if: inputs.dotnet-toolchain == 'dotnet'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          SOLUTION_PATH: ${{ inputs.solution-path }}
+        run: |
+          args=()
+          if [ -n "$SOLUTION_PATH" ]; then args+=("$SOLUTION_PATH"); fi
+
+          dotnet pack "${args[@]}" --configuration Release --no-restore \
+            -p:Version="$VERSION" \
+            -p:RepositoryUrl="$REPO_URL" \
+            -p:RepositoryType=git \
+            --output ./artifacts
+
+          if ! ls ./artifacts/*.nupkg >/dev/null 2>&1; then
+            echo "::error title=No package produced::dotnet pack wrote no .nupkg. Every project may be marked IsPackable=false."
+            exit 1
+          fi
+          ls -1 ./artifacts/*.nupkg
+
+      # --- MSBuild toolchain: non-SDK projects the .NET CLI cannot open ---
+      # No setup-dotnet: a repository here may have no global.json at all.
+      - name: Set up MSBuild
+        id: msbuild
+        if: inputs.dotnet-toolchain == 'msbuild'
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Set up NuGet
+        if: inputs.dotnet-toolchain == 'msbuild'
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+
+      - name: Restore (NuGet)
+        if: inputs.dotnet-toolchain == 'msbuild'
+        env:
+          SOLUTION_PATH: ${{ inputs.solution-path }}
+        run: |
+          args=()
+          if [ -n "$SOLUTION_PATH" ]; then args+=("$SOLUTION_PATH"); fi
+          nuget restore "${args[@]}"
+
+      # Must be Release and must precede the pack: `nuget pack` reads the compiled
+      # assembly, so Debug output would ship as a Debug package with no warning.
+      # Absolute path because setup-msbuild's PATH entry is invisible to Git bash.
+      - name: Build (MSBuild)
+        if: inputs.dotnet-toolchain == 'msbuild'
+        shell: pwsh
+        env:
+          MSBUILD_PATH: ${{ steps.msbuild.outputs.msbuildPath }}
+          SOLUTION_PATH: ${{ inputs.solution-path }}
+        run: |
+          $msbuild = Join-Path $env:MSBUILD_PATH 'MSBuild.exe'
+          if (-not (Test-Path $msbuild)) { throw "MSBuild.exe not found at $env:MSBUILD_PATH" }
+
+          # Splatted: PowerShell does not drop an empty string from a native
+          # command line the way an unquoted bash variable does.
+          $msbuildArgs = @('-t:Rebuild', '-p:Configuration=Release', '-v:minimal', '-nologo')
+          if ($env:SOLUTION_PATH) { $msbuildArgs = @($env:SOLUTION_PATH) + $msbuildArgs }
+
+          & $msbuild @msbuildArgs
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed with exit code $LASTEXITCODE" }
+
+      # A project packs iff a sibling .nuspec exists; this format has no
+      # IsPackable, and packing everything would ship the test assembly.
+      # The .csproj is passed, never the .nuspec — packing the manifest directly
+      # leaves every $token$ in it verbatim.
+      - name: Pack (nuget)
+        if: inputs.dotnet-toolchain == 'msbuild'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          $packable = Get-ChildItem -Path . -Recurse -Filter *.csproj |
+            Where-Object { Test-Path ([IO.Path]::ChangeExtension($_.FullName, '.nuspec')) }
+
+          if (-not $packable) {
+            Write-Output "::error title=No package produced::No .csproj has a sibling .nuspec, so nothing is packable. A non-SDK project ships only if a manifest sits beside it."
+            exit 1
+          }
+
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+
+          foreach ($proj in $packable) {
+            & nuget pack $proj.FullName `
+              -Version $env:VERSION `
+              -OutputDirectory artifacts `
+              -Properties "Configuration=Release;repositoryUrl=$env:REPO_URL"
+            if ($LASTEXITCODE -ne 0) { throw "nuget pack failed for $($proj.Name)" }
+          }
+
+          # -Version beats $version$, which resolves from AssemblyVersion. Checked
+          # anyway: if that ever reversed, the release would publish the assembly
+          # version instead of the tag, permanently and silently.
+          $wrong = Get-ChildItem artifacts/*.nupkg |
+            Where-Object { $_.Name -notlike "*.$($env:VERSION).nupkg" }
+          if ($wrong) {
+            Write-Output "::error title=Packed the wrong version::Expected $env:VERSION, got: $($wrong.Name -join ', '). -Version did not override the manifest."
+            exit 1
+          }
+
+          Get-ChildItem artifacts/*.nupkg | ForEach-Object { Write-Output $_.Name }
+
+      # --- Attestations: both toolchains, before the push ---
+      # One SBOM per release, not per package: it lists the dependencies of every
+      # project that ships. Most repositories pack one package, where the two are
+      # the same; one that packs several attaches the combined list to each.
+      #
+      # It reads what restore already resolved: --disable-package-restore, and
+      # the global packages folder that `dotnet restore` and `nuget restore` both
+      # fill. A package missing from it is fetched from nuget.org, and one that
+      # cannot be fetched fails the step, so the release does not publish.
+      - name: Generate SBOM
+        if: inputs.attest-sbom
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DOTNET_TOOLCHAIN: ${{ inputs.dotnet-toolchain }}
+          SOLUTION_PATH: ${{ inputs.solution-path }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # In the runner's temp directory, not the checkout, so nothing here can
+          # be packed or committed. On the msbuild path this runs on the SDK the
+          # Windows image ships with; no setup-dotnet ran there.
+          tools="$RUNNER_TEMP/.tools"
+          out="$RUNNER_TEMP/sbom"
+          dotnet tool install CycloneDX --version 6.2.0 --tool-path "$tools"
+
+          if [ "$DOTNET_TOOLCHAIN" = "msbuild" ]; then
+            # --exclude-test-projects reads IsTestProject, which a non-SDK project
+            # never sets, so pointed at the solution it lists NUnit as a
+            # dependency of the package. Scan exactly what Pack (nuget) packed
+            # instead — a .csproj with a sibling .nuspec — by copying those
+            # projects' packages.config files into a directory of their own.
+            target="$RUNNER_TEMP/sbom-input"
+            rm -rf "$target"
+            mkdir -p "$target"
+            # globstar, not `find`: on Windows a bare `find` can resolve to
+            # find.exe, which searches text and takes none of these arguments.
+            shopt -s globstar nullglob
+            n=0
+            for proj in **/*.csproj; do
+              [ -f "${proj%.csproj}.nuspec" ] || continue
+              config="$(dirname "$proj")/packages.config"
+              [ -f "$config" ] || continue
+              n=$((n + 1))
+              mkdir -p "$target/$n"
+              cp "$config" "$target/$n/"
+            done
+            shopt -u globstar nullglob
+          else
+            # The input restore and pack were given. Test projects are dropped by
+            # --exclude-test-projects, which reads the IsTestProject the test SDK
+            # sets. With no path, the root's one solution, else its one project:
+            # what `dotnet pack` itself picked.
+            target="$SOLUTION_PATH"
+            if [ -z "$target" ]; then
+              shopt -s nullglob
+              found=(*.sln *.slnx)
+              if [ ${#found[@]} -eq 0 ]; then found=(*.csproj *.fsproj *.vbproj); fi
+              shopt -u nullglob
+              if [ ${#found[@]} -ne 1 ]; then
+                echo "::error title=No input for the SBOM::Expected one solution or project at the root, found ${#found[@]}. Set solution-path."
+                exit 1
+              fi
+              target="${found[0]}"
+            fi
+          fi
+
+          # Named for the package when there is one, so the SBOM's root
+          # component is the package itself; otherwise for the repository.
+          shopt -s nullglob
+          packages=(./artifacts/*.nupkg)
+          shopt -u nullglob
+          # Expanded below as ${naming[@]+"${naming[@]}"}: bash before 4.4, which
+          # is what macOS ships, treats an empty "${naming[@]}" as unbound under
+          # set -u. The runners' bash does not, but tests/sbom_step.py runs this
+          # step on a maintainer's machine too.
+          naming=()
+          if [ ${#packages[@]} -eq 1 ]; then
+            name="$(basename "${packages[0]}" ".$VERSION.nupkg")"
+            naming+=(--set-nuget-purl)
+          else
+            name="${REPOSITORY#*/}"
+          fi
+
+          "$tools/dotnet-CycloneDX" "$target" \
+            --output "$out" \
+            --filename sbom.cdx.json \
+            --output-format Json \
+            --spec-version 1.6 \
+            --exclude-test-projects \
+            --exclude-dev \
+            --disable-package-restore \
+            --set-name "$name" \
+            --set-version "$VERSION" \
+            --set-type Library \
+            ${naming[@]+"${naming[@]}"}
+
+          if [ ! -s "$out/sbom.cdx.json" ]; then
+            echo "::error title=No SBOM produced::CycloneDX wrote no sbom.cdx.json."
+            exit 1
+          fi
+
+      # Before the push: the subject must be the file that actually ships, and
+      # ordering it first fails closed — a release that cannot be attested does
+      # not publish.
+      #
+      # actions/attest with only a subject produces SLSA build provenance. It
+      # replaces actions/attest-build-provenance, which since v4 is a wrapper
+      # around it.
+      - name: Attest build provenance
+        if: inputs.attest-provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ./artifacts/*.nupkg
+
+      # The same subject, so both attestations are found by the one digest.
+      - name: Attest SBOM
+        if: inputs.attest-sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ./artifacts/*.nupkg
+          sbom-path: ${{ runner.temp }}/sbom/sbom.cdx.json
+
+      # --skip-duplicate because a published version can never be overwritten, so
+      # re-running a release would otherwise fail on a push that already worked.
+      # GitHub Packages has no trusted-publishing flow; see "Why the package is
+      # pushed with GITHUB_TOKEN" in README.md.
+      - name: Publish to GitHub Packages
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FEED: https://${{ inputs.package-registry-host }}/${{ github.repository_owner }}/index.json
+        run: |
+          # The glob is expanded by the shell, never handed to NuGet. `dotnet
+          # nuget push` expands a wildcard on Linux and takes it literally on
+          # Windows, so a quoted glob publishes from ubuntu and fails from
+          # windows-latest with "File does not exist (./artifacts/*.nupkg)".
+          # That is every .NET Framework and every msbuild-toolchain repository,
+          # and it fails AFTER the package was built and attested.
+          #
+          # nullglob and the count check matter under `set -u`: without them an
+          # unmatched pattern is passed through verbatim and reproduces the same
+          # confusing error instead of saying what actually went wrong.
+          shopt -s nullglob
+          packages=(./artifacts/*.nupkg)
+          if [ ${#packages[@]} -eq 0 ]; then
+            echo "::error title=No package to publish::Pack produced no .nupkg under ./artifacts."
+            exit 1
+          fi
+
+          for package in "${packages[@]}"; do
+            echo "Pushing $package"
+            dotnet nuget push "$package" \
+              --source "$FEED" \
+              --api-key "$GH_PACKAGES_TOKEN" \
+              --skip-duplicate
+          done

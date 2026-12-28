@@ -1,0 +1,357 @@
+# Reusable workflow, consumed by generated repositories. Tier 3: the scanner
+# version, the product flags and the resolution strategy belong here.
+#
+# SEPARATE FROM _semgrep.yml so `supply-chain / SCA` is a check that can be
+# required independently of `security / SAST`: the two have different blocking
+# policies, and a fleet ruleset should be able to name one without the other.
+#
+# The separation does NOT isolate credentials. `semgrep ci` runs its own git
+# fetches for the baseline and fails without them, so this job keeps them for
+# the same reason _semgrep.yml does — see the checkout step.
+#
+# RUNS ON PULL REQUESTS, and that is the point: a dependency with a known CVE
+# has to be visible while the pull request is still open. Reporting it after the
+# merge is a changelog, not a gate.
+#
+# Resolution executes dependency build scripts, which is worth knowing before
+# narrowing this trigger: it is not new exposure. `_dotnet-ci.yml` already runs
+# `dotnet restore` and `dotnet build` on every pull request with the same feed
+# token, so package build hooks already run there. Closing that is a fork-PR
+# approval policy for the repository, not a narrower trigger here — which would
+# only stop the scan gating anything.
+name: Reusable supply chain
+
+on:
+  workflow_call:
+    inputs:
+      consume-org-packages:
+        description: Restore internal packages from the organization feed during resolution.
+        type: boolean
+        required: false
+        default: false
+      package-registry-host:
+        description: >-
+          GitHub Packages host. On GHE.com with data residency it is
+          nuget.SUBDOMAIN.ghe.com — note the missing `pkg.` segment, which is
+          why this is not derived from github.server_url.
+        type: string
+        required: false
+        default: nuget.pkg.github.com
+    secrets:
+      # required: true, unlike _semgrep.yml's optional token. Supply Chain is an
+      # AppSec Platform product with no Community Edition fallback, so there is
+      # no mode this workflow runs in without it.
+      SEMGREP_APP_TOKEN:
+        description: Semgrep AppSec Platform token, with Supply Chain enabled.
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # -Eeuo pipefail: without it a failing command mid-pipeline is ignored.
+    shell: bash --noprofile --norc -Eeuo pipefail {0}
+
+jobs:
+  supply-chain:
+    # Named for the ROLE, not the vendor, matching `SAST` in _semgrep.yml.
+    name: SCA
+    # Deliberately not a caller input: resolution runs the .NET CLI, which does
+    # not need Windows even for repositories that build there.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the repository to resolve its manifests
+      packages: read # resolve internal packages from the org feed
+    steps:
+      # DELIBERATE EXCEPTION, as in _semgrep.yml: `semgrep ci` runs its own git
+      # fetch to resolve the baseline and fails without credentials. The token
+      # here is READ-ONLY for a repository this step already has checked out.
+      #
+      # Worth being explicit, because this job also runs `--allow-local-builds`:
+      # dependency build scripts execute alongside that token. That is the same
+      # exposure `dotnet / Build and test` already carries — it restores and
+      # builds the same dependencies on the same pull requests — so closing it
+      # is a repository-wide fork-PR policy, not a narrower scope here.
+      - name: Checkout
+        # zizmor: ignore[artipacked]
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true
+          # Diff-aware scanning needs the merge base, which a shallow clone
+          # lacks. Without this the baseline comparison silently degrades to a
+          # full scan and every pre-existing finding blocks the pull request.
+          fetch-depth: 0
+
+      # SEMGREP READS packages.lock.json AND NOTHING ELSE for C#. Local-build
+      # resolution means: run `dotnet restore`, then open the lockfile it wrote.
+      # A non-SDK project declares its packages in packages.config, which never
+      # produces one — so without this step a legacy repository resolves zero
+      # dependencies and the scan exits 0, reporting it clean.
+      #
+      # packages.config is closer to a lockfile than its format suggests: it
+      # does not resolve transitively, so every package the build uses is
+      # already listed at one exact version. This rewrites it into the shape
+      # Semgrep parses. Proven on demo-consumer-legacy: accepted as
+      # LockfileParsing, CVE-2024-21907 reported as Reachable, with no SDK, no
+      # feed credential and no build.
+      #
+      # A non-SDK project with no packages.config and no PackageReference has
+      # no NuGet dependencies at all, and gets an EMPTY lockfile. Without one,
+      # Semgrep still treats its .csproj as a dependency source, runs `dotnet
+      # restore`, finds no lockfile and reports it unresolved, so the resolution
+      # check fails a repository with nothing to scan. Seen on
+      # acme.demo-library-legacy. A PackageReference project is left alone: an
+      # empty file there would hide real dependencies.
+      #
+      # Runs for every repository. It never overwrites an existing
+      # packages.lock.json and never touches an SDK-style project, so SDK
+      # repositories are unchanged. Never committed: derived fresh on every
+      # scan, so it cannot drift from what the projects declare.
+      #
+      # What it cannot recover: packages.config does not record which packages
+      # were asked for directly, so every entry is written as Direct and a
+      # finding's direct/transitive label is unreliable here. contentHash needs
+      # the downloaded package, so it is omitted; Semgrep does not require it.
+      #
+      # Inline rather than a script file: a reusable workflow cannot reach a file
+      # sitting beside it — checkout and `./` paths resolve against the CALLER.
+      # tests/sca_lockfile.py extracts this block and runs it, so the tested
+      # code is the shipped code.
+      - name: Synthesize packages.lock.json from packages.config
+        shell: python
+        run: |
+          import json
+          import re
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          # ==== shared: packages.config and project helpers ==========================
+          # Identical in .github/workflows/_semgrep-sca.yml and .github/workflows/_dotnet-ci.yml;
+          # tests/sca_lockfile.py fails if the two differ. Copied rather than shared because a
+          # reusable workflow cannot reach a file beside it: checkout and `./` paths resolve
+          # against the CALLER.
+          SKIP = {".git", "packages", "bin", "obj", "node_modules"}
+
+
+          def in_scope(path, root):
+              return not SKIP & set(path.relative_to(root).parts[:-1])
+
+
+          def framework_key(version):
+              v = version.strip()
+              return ".NETFramework,Version=" + (v if v.startswith("v") else "v" + v)
+
+
+          def from_moniker(moniker):
+              # Fallback only: net48 -> v4.8, net472 -> v4.7.2
+              m = re.match(r"net(\d+)", moniker or "")
+              return "v" + ".".join(m.group(1)) if m else "v4.8"
+
+
+          def project_framework(directory):
+              # Preferred over packages.config's own targetFramework, which records what
+              # each package was INSTALLED against, not what the project builds for.
+              for proj in sorted(directory.glob("*.csproj")):
+                  m = re.search(
+                      r"<TargetFrameworkVersion>\s*([^<\s]+)\s*</TargetFrameworkVersion>",
+                      proj.read_text(encoding="utf-8", errors="replace"),
+                  )
+                  if m:
+                      return m.group(1)
+              return None
+
+
+          def lock_from_packages_config(config):
+              # packages.config does not resolve transitively, so every package the build
+              # uses is already listed at one exact version. What it cannot say is which
+              # were asked for directly, so every entry is Direct. A malformed file
+              # raises: skipping it would leave its dependencies out, silently.
+              packages = ET.parse(config).getroot().findall("package")
+              version = project_framework(config.parent) or from_moniker(
+                  packages[0].get("targetFramework", "") if packages else ""
+              )
+              deps = {
+                  p.get("id"): {
+                      "type": "Direct",
+                      "requested": "[" + p.get("version") + "]",
+                      "resolved": p.get("version"),
+                  }
+                  for p in packages
+                  if p.get("id") and p.get("version")
+              }
+              return {"version": 1, "dependencies": {framework_key(version): deps}}
+
+
+          def write_lock(path, lock):
+              # "\n" on every platform, so a lockfile written on Windows is the same
+              # bytes as one written in CI.
+              with open(path, "w", encoding="utf-8", newline="\n") as f:
+                  f.write(json.dumps(lock, indent=2) + "\n")
+
+
+          def local(tag):
+              return tag.rsplit("}", 1)[-1]
+
+
+          def describe_project(proj):
+              # Parsed, not searched: these files explain themselves in comments, and a
+              # comment naming PackageReference or Sdk= must not change the answer. A
+              # malformed project raises.
+              project = ET.parse(proj).getroot()
+              elements = [e for e in project.iter() if isinstance(e.tag, str)]
+              names = {local(e.tag) for e in elements}
+              sdk_style = (
+                  "Sdk" in project.attrib
+                  or "Sdk" in names
+                  or any("Sdk" in e.attrib for e in elements if local(e.tag) == "Import")
+              )
+              version = next(
+                  (e.text.strip() for e in elements
+                   if local(e.tag) == "TargetFrameworkVersion" and e.text and e.text.strip()),
+                  None,
+              )
+              return sdk_style, "PackageReference" in names, version
+          # ==== end shared ===========================================================
+
+
+          root = Path(".")
+          configs = sorted(c for c in root.rglob("packages.config") if in_scope(c, root))
+          if not configs:
+              print("no packages.config found")
+
+          for config in configs:
+              lock = config.with_name("packages.lock.json")
+              if lock.exists():
+                  print(f"keep   {lock} (a real lockfile always wins)")
+                  continue
+              data = lock_from_packages_config(config)
+              write_lock(lock, data)
+              (key, deps), = data["dependencies"].items()
+              print(f"wrote  {lock} ({len(deps)} packages, {key})")
+
+          for proj in sorted(p for p in root.rglob("*.csproj") if in_scope(p, root)):
+              lock = proj.with_name("packages.lock.json")
+              if lock.exists() or proj.with_name("packages.config").exists():
+                  continue
+              sdk_style, package_reference, version = describe_project(proj)
+              if sdk_style or package_reference:
+                  continue
+              if not version:
+                  print(f"skip   {proj} (non-SDK, but no TargetFrameworkVersion to key it by)")
+                  continue
+              write_lock(lock, {"version": 1, "dependencies": {framework_key(version): {}}})
+              print(f"wrote  {lock} (0 packages: no packages.config or PackageReference, {framework_key(version)})")
+
+      # Resolution invokes `dotnet restore`, so the SDK has to be here. Two
+      # gated steps rather than one with a conditional source-url, for the same
+      # reason as _dotnet-ci.yml: what setup-dotnet does with an empty
+      # source-url is undefined.
+      #
+      # Skipped when there is no global.json, which is exactly the legacy
+      # flavor: it has nothing to pin an SDK to, and needs none — its lockfiles
+      # were synthesized above, and once a lockfile exists Semgrep parses it and
+      # never calls dotnet, even with --allow-local-builds.
+      - name: Set up .NET SDK
+        if: ${{ !inputs.consume-org-packages && hashFiles('global.json') != '' }}
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+
+      # RESIDUAL RISK, stated rather than hidden: this writes a temporary
+      # NuGet.config carrying NUGET_AUTH_TOKEN, and the same job then executes
+      # dependency build scripts. The token is GITHUB_TOKEN scoped to
+      # `contents: read` + `packages: read` for this repository and expires with
+      # the job, but it is readable by whatever runs. The alternative is not
+      # resolving internal packages at all, which is the blind spot this
+      # workflow exists to close.
+      - name: Set up .NET SDK with the organization package feed
+        if: ${{ inputs.consume-org-packages && hashFiles('global.json') != '' }}
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+          source-url: https://${{ inputs.package-registry-host }}/${{ github.repository_owner }}/index.json
+        env:
+          NUGET_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Install, scan and exit-code interpretation live in a shared action, so
+      # SAST and SCA cannot drift apart on what exit 13 means or which semgrep
+      # version runs. They did once: this workflow exited 0 on a tool failure in
+      # one branch and 1 in the other, with a comment asserting the opposite.
+      #
+      # A SECOND PIN. Bumping `workflow_ref` in a profile does not move this —
+      # it is updated here when FlyS3c/workflows releases, and Dependabot
+      # rewrites it. Same trade as _semgrep-to-ghas.yml.
+
+      # ADOPTION RULE, identical to SAST: a pull request is blocked only by
+      # findings it INTRODUCES, never by the pre-existing backlog. A repository
+      # adopting this mid-life would otherwise be unmergeable on day one.
+      - name: Semgrep — supply chain, diff-aware, blocking
+        if: github.event_name == 'pull_request'
+        uses: FlyS3c/workflows/semgrep-scan@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        with:
+          label: SCA
+          # --supply-chain restricts this to SCA; without it a deployment with
+          # both products enabled would re-run SAST here under the wrong name.
+          # --allow-local-builds is what makes C# resolution useful at all: with
+          # no lockfile, manifest parsing yields direct dependencies at version
+          # RANGES and no transitive graph.
+          # --no-suppress-errors is LOAD-BEARING: the default makes `semgrep ci`
+          # report a clean scan it did not perform, and exit 0.
+          args: >-
+            ci --supply-chain --allow-local-builds --no-suppress-errors
+            --baseline-commit ${{ github.event.pull_request.base.sha }}
+          semgrep-app-token: ${{ secrets.SEMGREP_APP_TOKEN }}
+          fail-on-findings: 'true'
+          # Fails CLOSED on a broken scanner, unlike SAST. A supply-chain scan
+          # that silently never ran is the failure this workflow exists to
+          # prevent, and a green check is indistinguishable from a clean one.
+          fail-on-tool-error: 'true'
+          # Semgrep exits 0 when a dependency source fails to resolve, so the
+          # exit code cannot tell "clean" from "read nothing". This checks its
+          # own per-project verdict instead, and fails like any other tool error.
+          require-resolution: 'true'
+          findings-hint: >-
+            This pull request introduces a dependency with known vulnerabilities.
+            Details are above; pre-existing findings never block.
+          invalid-key-hint: >-
+            Supply Chain has no Community Edition fallback, so this scanned
+            NOTHING. Check that SEMGREP_APP_TOKEN is set and that Supply Chain is
+            enabled for the deployment.
+          tool-failure-hint: >-
+            Resolution runs the package manager, so a restore or build failure
+            stops the scan before it starts. If this repository consumes internal
+            packages, check the feed grant first.
+
+      # Everything that is not a pull request — pushes to the default branch and
+      # the schedule — reports the whole backlog and never blocks on findings.
+      # The schedule is what re-evaluates it: a CVE disclosed against a
+      # dependency that merged clean is never "introduced" by any pull request,
+      # so the diff-aware scan above can never see it.
+      #
+      # A tool failure DOES still fail, unlike the SAST push scan: that one is
+      # non-blocking by design, whereas a supply-chain scan that silently never
+      # ran is the failure this workflow exists to prevent.
+      - name: Semgrep — supply chain, full scan
+        if: github.event_name != 'pull_request'
+        uses: FlyS3c/workflows/semgrep-scan@a85d7f83c5e908ce10e018bbe3d8afa6f60bcfce # v1.0.0
+        with:
+          label: SCA
+          args: ci --supply-chain --allow-local-builds --no-suppress-errors
+          semgrep-app-token: ${{ secrets.SEMGREP_APP_TOKEN }}
+          fail-on-findings: 'false'
+          fail-on-tool-error: 'true'
+          # Semgrep exits 0 when a dependency source fails to resolve, so the
+          # exit code cannot tell "clean" from "read nothing". This checks its
+          # own per-project verdict instead, and fails like any other tool error.
+          require-resolution: 'true'
+          findings-hint: >-
+            Semgrep Supply Chain reported existing findings on the default
+            branch. These do not block — only what a pull request adds does.
+            Triage them in Semgrep.
+          invalid-key-hint: >-
+            Supply Chain has no Community Edition fallback, so this scanned
+            NOTHING.
+          tool-failure-hint: >-
+            Dependencies were NOT scanned. Resolution runs the package manager,
+            so a restore or build failure stops the scan before it starts.

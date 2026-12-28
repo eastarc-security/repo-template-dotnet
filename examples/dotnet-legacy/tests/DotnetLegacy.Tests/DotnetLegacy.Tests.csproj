@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Non-SDK test project, run by vstest.console.exe rather than `dotnet test`.
+
+  Two things here are easy to get wrong and fail silently, so both are spelled
+  out below: the test adapter has to reach the output directory, and the test
+  framework has to be one whose adapter carries no transitive dependencies.
+-->
+<Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <!--
+    This import is what puts the NUnit adapter next to the built test assembly.
+    vstest.console.exe discovers adapters from the directory it finds the test
+    assembly in; without this, discovery finds ZERO tests and vstest still
+    exits 0. A test run that executes nothing looks exactly like one that
+    passed, so the CI workflow additionally fails when no test ran.
+
+    NuGet writes this import automatically when a package is installed into a
+    packages.config project. It is written by hand here because the project is
+    generated rather than installed into.
+  -->
+  <Import Project="..\..\packages\NUnit3TestAdapter.4.6.0\build\net462\NUnit3TestAdapter.props" Condition="Exists('..\..\packages\NUnit3TestAdapter.4.6.0\build\net462\NUnit3TestAdapter.props')" />
+
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{4F1B2C3D-0002-4A5B-9C6D-7E8F90A1B2C3}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+    <RootNamespace>DotnetLegacy.Tests</RootNamespace>
+    <AssemblyName>DotnetLegacy.Tests</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <!-- HintPath into packages\, pinned to the exact version in packages.config.
+         Dependabot updates both together; editing one without the other gives a
+         restore that succeeds and a compile that cannot find the assembly. -->
+    <Reference Include="nunit.framework">
+      <HintPath>..\..\packages\NUnit.3.14.0\lib\net45\nunit.framework.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="ServiceInfoTests.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="packages.config" />
+  </ItemGroup>
+
+  <!-- Non-SDK project references carry the referenced project's GUID and name
+       explicitly; there is no inference from the path. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DotnetLegacy\DotnetLegacy.csproj">
+      <Project>{4F1B2C3D-0001-4A5B-9C6D-7E8F90A1B2C3}</Project>
+      <Name>DotnetLegacy</Name>
+    </ProjectReference>
+  </ItemGroup>
+
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+
+</Project>

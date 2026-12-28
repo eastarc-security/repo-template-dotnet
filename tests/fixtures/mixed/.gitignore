@@ -1,0 +1,20 @@
+# Build output for this fixture only.
+#
+# The repository root has no build-output rules — the generated examples carry
+# their own .gitignore, emitted by the template, and git applies a nested
+# .gitignore to its own subtree. This fixture is hand-authored, so it needs its
+# own or a local build leaves untracked files behind and any `git status` check
+# starts reporting a dirty tree.
+bin/
+obj/
+
+# nuget restore installs packages.config dependencies beside the solution.
+packages/
+
+# Test and coverage output.
+TestResults/
+*.trx
+coverage*.xml
+
+# dotnet-coverage is installed here by the CI job.
+.tools/

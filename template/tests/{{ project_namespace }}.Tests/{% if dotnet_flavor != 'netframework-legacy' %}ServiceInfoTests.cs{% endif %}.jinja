@@ -1,0 +1,12 @@
+using Xunit;
+
+namespace {{ project_namespace }}.Tests;
+
+public class ServiceInfoTests
+{
+    [Fact]
+    public void Name_IsTheGeneratedProjectName()
+    {
+        Assert.Equal("{{ project_name }}", ServiceInfo.Name);
+    }
+}

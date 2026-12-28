@@ -1,0 +1,166 @@
+<Project>
+
+  <!--
+    Central build settings for every project in this repository.
+
+    These are paved-road defaults. They apply to projects that do not exist yet,
+    which is the point: a developer adding a new project inherits them without
+    having to know they exist.
+{%- if not scaffold_skeleton %}
+
+    They also apply to the projects this repository ALREADY has, which is why
+    the settings below are the lenient ones: anything stricter would change the
+    result of a build that works today. Tighten them deliberately, once the
+    existing warning backlog is known.
+{%- endif %}
+{%- if dotnet_flavor == 'netframework-legacy' %}
+
+    This file still applies to non-SDK projects — Directory.Build.props is an
+    MSBuild feature, not an SDK one — but only because each .csproj imports
+    Microsoft.Common.props. Remove that import from a project and it silently
+    stops inheriting everything below.
+{%- endif %}
+  -->
+
+  <PropertyGroup>
+{%- if not scaffold_skeleton %}
+    <!-- No <TargetFramework> here. This repository's projects already declare
+         their own, and a value set here would retarget every one of them. A
+         repository holding more than one target — the common case for anything
+         old enough to be adopted — cannot be described by a single value at
+         all. -->
+{%- elif dotnet_flavor == 'netframework-legacy' %}
+    <!-- No <TargetFramework> here. Non-SDK projects declare
+         <TargetFrameworkVersion>{{ dotnet_tfv }}</TargetFrameworkVersion> in the .csproj itself,
+         and the SDK-style property is ignored rather than rejected — so setting
+         it here would look like it pinned the framework while doing nothing. -->
+{%- elif dotnet_flavor == 'netframework' %}
+    <!-- .NET Framework 4.8. Windows-only at runtime; see README for CI implications. -->
+    <TargetFramework>{{ dotnet_tfm }}</TargetFramework>
+{%- else %}
+    <!-- .NET 10 is the current LTS (active until Nov 2028). .NET 8 leaves support
+         on 2026-11-10, so it is not a defensible default for new repositories.
+         The target framework is an organization-wide setting: an upgrade reaches
+         this repository through `copier update`, not by editing this line. -->
+    <TargetFramework>{{ dotnet_tfm }}</TargetFramework>
+{%- endif %}
+    <LangVersion>latest</LangVersion>
+{%- if dotnet_flavor == 'net' and scaffold_skeleton %}
+    <ImplicitUsings>enable</ImplicitUsings>
+{%- elif dotnet_flavor == 'net' %}
+    <!-- ImplicitUsings is deliberately NOT enabled. It injects global usings into
+         every file at once, which can turn an existing type reference ambiguous
+         (CS0104) — a compile error, not a warning, so leniency elsewhere would
+         not soften it. Enable it per project once the repository is settled. -->
+{%- endif %}
+
+    <!-- Nullable reference types catch a whole class of NullReferenceException
+         at compile time.{% if dotnet_flavor == 'netframework-legacy' %} Verified to work in non-SDK projects too: the
+         compiler honours it, so CS86xx warnings do appear. They are warnings
+         rather than errors here — see below.{% elif not scaffold_skeleton %} On code written before it was
+         switched on, this reports a backlog rather than a clean sheet, so it
+         stays a warning here — see below.{% else %} Warnings-as-errors is what gives that teeth.{% endif %} -->
+    <Nullable>enable</Nullable>
+{%- if dotnet_flavor == 'netframework-legacy' or not scaffold_skeleton %}
+
+    <!--
+      Deliberately lenient, and deliberately different from the strict default.
+{%- if not scaffold_skeleton %}
+
+      Warnings-as-errors is off. This repository had code before the template
+      reached it, so switching them on as errors turns a pre-existing warning
+      backlog into a build failure at adoption — the same risk the Semgrep policy
+      exists to avoid, arriving through a different door. A paved road nobody can
+      merge onto is not a paved road.
+{%- else %}
+
+      Warnings-as-errors is off. This flavor exists for code that predates the
+      analyzers, so switching them on as errors turns a pre-existing warning
+      backlog into a build failure on day one — the same adoption risk the
+      Semgrep policy exists to avoid, arriving through a different door.
+{%- endif %}
+{%- if dotnet_flavor == 'netframework-legacy' %}
+
+      The CA analyzer properties are absent rather than set to something
+      permissive, and that is the important part. EnableNETAnalyzers,
+      AnalysisMode and AnalysisLevel are .NET SDK properties, and the CA rules
+      reach an SDK-style project through a package reference the SDK's targets
+      add implicitly — machinery this project format never runs. Setting them
+      here would risk a security control that reads as configured and enforces
+      nothing, which is worse than visibly having none.
+
+      So: the CA rules are NOT running in this repository. Adding those three
+      properties will not change that on its own.
+
+      The ratchet, when the team is ready:
+        1. Add Microsoft.CodeAnalysis.NetAnalyzers to each packages.config. This
+           is what actually brings the rules in; there is no implicit reference
+           to fall back on here.
+        2. Fix or explicitly suppress what it reports.
+        3. Set TreatWarningsAsErrors to true below.
+{%- else %}
+
+      The CA analyzer properties are absent rather than set to something
+      permissive. Unlike the non-SDK flavor, they WOULD take effect here — which
+      is the problem: switching them on across code nobody has triaged surfaces
+      the whole CA backlog at once, and the last step below would then make it
+      fatal. Absent is honest; permissive would read as configured while having
+      been tuned down to say nothing.
+
+      The ratchet, when the team is ready:
+        1. Set EnableNETAnalyzers, AnalysisMode and AnalysisLevel below.
+        2. Fix or explicitly suppress what they report.
+        3. Set TreatWarningsAsErrors to true below.
+{%- endif %}
+    -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+{%- else %}
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <!-- .NET analyzers include the CA5xxx security rules (weak crypto, insecure
+         deserialization, SQL injection). Enforcing surface, not advisory. -->
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisMode>Recommended</AnalysisMode>
+    <AnalysisLevel>latest</AnalysisLevel>
+{%- endif %}
+
+    <!-- Deterministic output; required if builds are ever to be reproducible. -->
+    <Deterministic>true</Deterministic>
+{%- if nuget_lockfiles %}
+
+    <!-- Restore writes packages.lock.json beside each project; commit it. Semgrep's
+         managed Supply Chain scan reads committed lockfiles and nothing else, and
+         CI fails when one is missing or stale. packages.config projects honour it
+         too, but only through `nuget restore`: Visual Studio keeps an existing
+         lockfile current and never creates the first one. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+{%- endif %}
+  </PropertyGroup>
+{%- if dotnet_flavor == 'netframework' and not scaffold_skeleton %}
+
+  <!--
+    No Microsoft.NETFramework.ReferenceAssemblies here, deliberately.
+
+    A generated repository gets that package so its projects compile without a
+    Windows targeting pack. Injecting it into a repository that already exists is
+    a different act: it adds a PackageReference to every project at once. If any
+    of them already declares it, the duplicate is a restore error, and the paved
+    road would have broken a build that worked. If none does, the projects build
+    from the targeting packs on the Windows runner this flavor already uses.
+
+    Add it per project if you want Linux or macOS compilation.
+  -->
+{%- elif dotnet_flavor == 'netframework' %}
+
+  <!--
+    Reference assemblies for .NET Framework, supplied as a NuGet package rather
+    than requiring a Windows targeting pack. This is what lets a Framework
+    project compile on Linux and macOS — useful for local development and for a
+    compile-only CI job. Running Framework tests still requires Windows.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+{%- endif %}
+
+</Project>

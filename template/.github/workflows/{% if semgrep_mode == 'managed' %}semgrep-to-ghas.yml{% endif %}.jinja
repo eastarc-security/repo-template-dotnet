@@ -1,0 +1,55 @@
+# This workflow is intentionally thin. It only sets a schedule and calls a
+# versioned reusable workflow owned by the platform team.
+#
+# WHY IT EXISTS: Semgrep scans this repository from its own platform rather than
+# from this pipeline, so its findings never reach GitHub on their own. This
+# publishes them to code scanning, where they sit beside every other scanner's.
+#
+# It does NOT scan, and it does NOT run on pull requests — so it cannot block a
+# merge and cannot fail a build. Blocking is the Semgrep app's own check, which
+# has to be made required separately; see the checklist in README.md.
+#
+# This file is owned by the platform team via CODEOWNERS. If it does not do
+# something you need, ask {{ owning_team }} rather than editing it.
+name: Semgrep to code scanning
+
+on:
+  # Managed Scans run on their own cadence, so this only has to be frequent
+  # enough that GitHub reflects Semgrep within a working day.
+  schedule:
+    - cron: "17 6 * * *"
+  # For pulling findings in as soon as a fix lands, rather than waiting for the
+  # next scheduled run.
+  workflow_dispatch:
+
+# Nothing by default at the workflow level. The job grants only what it needs,
+# so a job added later starts from zero rather than inheriting.
+permissions: {}
+
+# Never cancel a run in flight. An upload that is cancelled halfway does not
+# leave the previous alerts alone — the next complete run is what restores them.
+concurrency:
+  group: {% raw %}${{ github.workflow }}{% endraw %}
+  cancel-in-progress: false
+
+jobs:
+  # Not a status check: this workflow never runs on a pull request, so this job
+  # id appears in no branch-protection rule and renaming it breaks nothing.
+  semgrep:
+    permissions:
+      # Declared here AND by the called job. Permissions only REDUCE down a
+      # reusable-workflow chain, so the called job's block is its effective set
+      # and a caller granting less than it declares silently takes that away.
+      contents: read # download the action from the workflow repository
+      security-events: write # upload SARIF to code scanning
+      actions: read # upload-sarif reads the workflow run; required in a PRIVATE repository
+    # Pinned to an immutable commit SHA, not a tag. A tag can be repointed,
+    # which would silently change what this repository executes.
+    uses: {{ workflow_repo }}/.github/workflows/_semgrep-to-ghas.yml@{{ workflow_ref }}{% if workflow_version %} # {{ workflow_version }}{% endif %}
+    with:
+      deployment-slug: {{ semgrep_deployment_slug }}
+    secrets:
+      # Needs WEB API scope. The agent token used by `semgrep ci` is a different
+      # scope and returns 401. Set it as an ORGANIZATION secret so every
+      # repository inherits it — see the checklist in README.md.
+      SEMGREP_API_TOKEN: {% raw %}${{ secrets.SEMGREP_API_TOKEN }}{% endraw %}

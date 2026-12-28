@@ -1,0 +1,99 @@
+# This workflow is intentionally thin. It only chooses a runner and calls a
+# versioned reusable workflow owned by the platform team.
+#
+# Do not inline build, test or scan steps here. Those live in the workflow
+# repository so that a change reaches every repository at once; inlining them
+# means this repo stops receiving improvements and drifts.
+#
+# This file is owned by the platform team via CODEOWNERS. If the pipeline does
+# not do something you need, ask @your-org/platform rather than editing it.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Cancel superseded runs on the same pull request. Never cancels a run on main:
+# a half-finished build of the default branch is worse than a slow one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Nothing by default at the workflow level. Each job grants only what it needs,
+# so a job added later starts from zero rather than inheriting.
+permissions: {}
+
+jobs:
+  # Job id, NOT a label. GitHub composes a reusable-workflow check name from the
+  # caller job id and the called job name — "dotnet / Build and test" — so this id
+  # appears in every status check and in every branch-protection rule that names
+  # one. The workflow name is shown above them in the web UI, but is NOT part of
+  # the name a rule matches. Calling this job `ci` would produce "ci / Build and
+  # test", which tells a reviewer nothing.
+  #
+  # Named for the stack it calls instead, so builds stay distinguishable when a
+  # second language lands — "dotnet / Build and test" beside "python / Build and
+  # test". This id is for what genuinely VARIES by language.
+  #
+  # Workflow analysis and SAST are deliberately NOT under it. Neither is
+  # language-specific, so each is called as its own job below and reads the same
+  # in every repository — `actions / Workflow analysis` and `security / SAST` —
+  # which lets one organization ruleset require those names across the fleet.
+  #
+  # CHANGING THIS RENAMES A REQUIRED STATUS CHECK. Any branch-protection rule
+  # naming the old check stops matching, and a rule that matches nothing is not an
+  # error — it silently stops being required.
+  dotnet:
+    permissions:
+      # Read the repository to build and test it.
+      contents: read
+      # Unconditional: the reusable workflow's build job declares this too, and a
+      # job that declares less than the caller granted loses the difference.
+      packages: read # restore internal packages from the org's GitHub Packages feed
+    # Pinned to an immutable commit SHA, not a tag. A tag can be repointed,
+    # which would silently change what this repository executes. Updating this
+    # pin is a reviewed change, delivered by `copier update`.
+    uses: FlyS3c/repo-template-dotnet/.github/workflows/_dotnet-ci.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
+    with:
+      # Windows because this repository builds with MSBuild, which exists only there.
+      runs-on: windows-latest
+      dotnet-flavor: netframework-legacy
+      dotnet-toolchain: msbuild
+    # No secrets: _dotnet-ci.yml declares none, and forwarding a secret a called
+    # workflow does not declare is a validation error, not a no-op. The only
+    # forwarded secret this template has is SEMGREP_APP_TOKEN, and it goes to the
+    # security job below.
+
+  # Unconditional, and in its own job because of that: zizmor runs in every
+  # repository while SAST does not, so they cannot share a called workflow —
+  # gating one with `if:` would report it skipped, which GitHub counts as a
+  # passing required check.
+  actions:
+    permissions:
+      # Read the repository to analyse its workflows. Nothing is written back.
+      contents: read
+    uses: FlyS3c/repo-template-dotnet/.github/workflows/_workflow-analysis.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
+
+
+  # A SECOND caller job, not a second job inside the CI workflow. When Semgrep is
+  # managed outside the pipeline this block is not emitted at all, so the check is
+  # genuinely absent — an `if:` here would report the job as skipped, and GitHub
+  # counts a skipped required check as PASSING.
+  #
+  # Emitted for BOTH CI editions; only `edition` and the forwarded secret differ.
+  # SCA is deliberately not here: it gets its own workflow, because it must not
+  # run on pull_request.
+  #
+  # `security`, not `dotnet`: nothing about this scan is language-specific, so the
+  # check reads `security / SAST` in every repository whatever it is written in.
+  security:
+    permissions:
+      # Read the repository to scan it. Nothing is written back.
+      contents: read
+    uses: FlyS3c/repo-template-dotnet/.github/workflows/_semgrep.yml@0000000000000000000000000000000000000000 # workflows/v0.1.0
+    with:
+      # Told, not inferred. Deriving the edition from whether a token was
+      # forwarded would let a removed secret quietly select a weaker scanner
+      # while this check stayed green.
+      edition: ci-community

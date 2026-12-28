@@ -1,0 +1,82 @@
+# Local checks that run before a commit is created.
+#
+# These are the FAST feedback layer, not the control. A developer can bypass all
+# of it with `git commit --no-verify`, and a pull request from a fork never runs
+# it at all. Every rule that matters is also enforced in CI.
+#
+# One-time setup on each developer machine (per clone — .git/hooks is not
+# version controlled):
+#
+#     uv tool install pre-commit
+#     pre-commit install
+#
+# Run against everything rather than just staged files:
+#
+#     pre-commit run --all-files
+repos:
+  # ---------------------------------------------------------------------------
+  # Secret scanning — gitleaks
+  # ---------------------------------------------------------------------------
+  # A secret caught here is a non-event. The same secret pushed is a rotation,
+  # because git history retains it even after the file changes.
+  #
+  # This is fast feedback, not the control: server-side scanning (GitHub push
+  # protection, or a vendor app) is what cannot be bypassed.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # ---------------------------------------------------------------------------
+  # General hygiene
+  # ---------------------------------------------------------------------------
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      # Catches `<<<<<<<` markers, including ones left by an unresolved
+      # `copier update` — valid text, easy to miss in a large diff, broken code.
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      # Repositories are shared across Windows and macOS/Linux; inconsistent line
+      # endings turn every future diff into noise.
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      # A large file is usually a build artefact or a data dump committed by
+      # accident. Both are painful to remove later.
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      # Case-only filename collisions break checkout on Windows and macOS.
+      - id: check-case-conflict
+
+  # ---------------------------------------------------------------------------
+  # GitHub Actions static analysis
+  # ---------------------------------------------------------------------------
+  # zizmor catches workflow misconfigurations that are invisible in review:
+  # unpinned actions, overbroad permissions, template injection into `run:`
+  # blocks, and `pull_request_target` misuse. Offline mode needs no token.
+  #
+  # Default persona deliberately, not `--persona=pedantic`: pedantic includes
+  # style findings such as unnamed jobs, and blocking a commit on those is how
+  # developers learn to pass --no-verify.
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.30.1
+    hooks:
+      - id: zizmor
+        args: [--no-online-audits]
+
+  # ---------------------------------------------------------------------------
+  # .NET formatting
+  # ---------------------------------------------------------------------------
+  - repo: local
+    hooks:
+      - id: dotnet-format
+        name: dotnet format
+        # Verify only — never rewrite files underneath a commit in progress.
+        entry: dotnet format --verify-no-changes --no-restore
+        language: system
+        types_or: [c#]
+        # dotnet format works on the solution, not on individual files.
+        pass_filenames: false

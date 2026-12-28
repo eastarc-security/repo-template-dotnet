@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- TargetFramework, nullable, analyzers and warnings-as-errors all come from
+       Directory.Build.props at the repository root. Keep this file minimal. -->
+{%- if packaging == 'nuget' %}
+
+  <!-- Package identity only. Version and RepositoryUrl are supplied by the CD
+       workflow at pack time: the version comes from the release tag, and the
+       repository URL is knowable only at run time. Setting either here would be
+       a second source of truth that drifts. -->
+  <PropertyGroup>
+    <PackageId>{{ project_namespace }}</PackageId>
+{%- if project_description %}
+    <Description>{{ project_description }}</Description>
+{%- endif %}
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+{%- endif %}
+
+</Project>
