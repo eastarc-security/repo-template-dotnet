@@ -1086,6 +1086,16 @@ def main() -> int:
                 fail(f"the actions job does not call _workflow-analysis.yml: "
                      f"{ci_jobs['actions'].get('uses')!r}")
 
+            # The secret scan is unconditional for the same reason: a profile
+            # that could switch it off reopens the gap it closes. It forwards
+            # no secrets, so it also runs on Dependabot pull requests.
+            scan_job = ci_jobs.get("secrets") or {}
+            if "_secrets.yml" not in str(scan_job.get("uses", "")):
+                fail(f"ci.yml emits no secrets job calling _secrets.yml: "
+                     f"{scan_job.get('uses')!r}")
+            elif scan_job.get("if") or scan_job.get("secrets"):
+                fail("the secrets job is conditional or forwards secrets")
+
             if sc["tier2"].get("semgrep_mode") == "managed":
                 if "security" in ci_jobs:
                     fail("ci.yml emits a security job while Semgrep is managed "
